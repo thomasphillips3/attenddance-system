@@ -758,8 +758,11 @@ Search narrows the page; Print includes the full manual and can save a PDF.</p>
       <li><strong>PayPal</strong> - turn it on and paste either a PayPal checkout link (<code>https://www.paypal.com/ncp/payment/...</code>, the kind PayPal makes for a "Pay" button) or your PayPal.me link or name. A PayPal.me link fills in the amount. A checkout link can't, so the portal tells parents what to type on PayPal's page.</li>
       <li><strong>Square (card)</strong> - paste your Square payment link and parents get a "Pay by card" button. That's all that's required. The <strong>Advanced</strong> section is only if you also want to email Square invoices from inside the app.</li>
     </ul>
-    <p class="{{ p }}">Zelle, Cash App, and PayPal payments don't tell the system anything on their own, so
-    there's a confirmation step - see below.</p>
+    <p class="{{ p }}">Zelle, Cash App, PayPal, and card links don't tell the system anything on their own.
+    So a parent first taps <strong>Pay</strong>, enters the amount, and picks a method. Only then does the
+    portal show where to send the money, plus a short <strong>code</strong> to put in the memo. After
+    sending, the parent taps <strong>I sent it</strong>. Parents can't see your Zelle name, Cash App tag,
+    or payment links without starting a payment this way.</p>
     <p class="{{ p }}">Configure <strong>Company</strong> payment details separately on
     the same settings page: its own Zelle name and QR code, Cash App tag, PayPal link, and card payment link.
     The portal uses the chosen fund's destinations. Save with <strong>Save Settings</strong>.</p>
@@ -775,22 +778,55 @@ Search narrows the page; Print includes the full manual and can save a PDF.</p>
     card payment link does not itself reconcile a payment; verify and record it if needed. Company
     payments use the Foundation's link and are not included in Studio invoices.</p>
 
-    <h3 class="{{ h3 }}">The Pending inbox</h3>
-    <p class="{{ p }}">When a parent pays by Zelle or Cash App they tap "I sent it" in the portal.
-    That lands on the <strong>Pending</strong> page with a badge in the menu.</p>
+    <h3 id="autopay" class="{{ h3 }}">Autopay for a family</h3>
+    <p class="{{ p }}">Zelle and Cash App tags can't charge a family on a schedule. Square can, with a
+    card or bank account the parent saves. You set this up in Square, not in this app.</p>
     <ol class="{{ ol }}">
-      <li>Check your bank or Cash App that the money actually arrived.</li>
-      <li><strong>Confirm</strong> it - that records the payment on the dancer's ledger and emails the parent a receipt. For a family payment it splits across the siblings automatically.</li>
-      <li><strong>Reject</strong> it if you can't find the money. Nothing is posted.</li>
+      <li>In the Square Dashboard, open <strong>Invoices</strong> and create a <strong>recurring series</strong>.</li>
+      <li>Choose the parent as the customer. Use the same email this app has for them, so the payment finds their dancer.</li>
+      <li>Set the amount and how often it bills, then turn on <strong>Allow automatic payments with card or bank on file</strong>.</li>
+      <li>The parent pays the first invoice and ticks the box to save their card or bank. Later invoices charge on their own.</li>
+    </ol>
+    <p class="{{ p }}">A bank payment costs less in Square fees than a card. Each automatic payment waits in
+    <strong>Pending</strong> for you to confirm. If the email matches no dancer, the app asks who it is for.
+    If the dancer is in the Company, it also asks whether the money is for the Studio or the Company balance.
+    If a charge fails, you get an email and nothing posts. Square does not retry a declined charge, so
+    follow up with the family. This works only after the webhook is set up under
+    <strong>Payment Methods</strong>. Keep any auto-billing rule on: the rule posts what the family owes,
+    and Square collects it.</p>
+
+    <h3 id="pending-inbox" class="{{ h3 }}">The Pending inbox</h3>
+    <p class="{{ p }}">A payment a parent marks as sent lands on the <strong>Pending</strong> page with a
+    badge in the menu. You get an email too.</p>
+    <ol class="{{ ol }}">
+      <li>Check your bank or Cash App that the money actually arrived. Match it by the code in the memo.</li>
+      <li><strong>Confirm</strong> it - that records the payment on the dancer's ledger and emails the parent a receipt. For a family payment it splits across the siblings automatically. For a Square payment on a family with more than one dancer, it shows a suggested split for you to check first.</li>
+      <li><strong>Reject</strong> it if you can't find the money. Nothing is posted. The parent sees the payment as not applied, with your reason.</li>
     </ol>
     {% call warn("Confirm means the money is really there") %}
       Confirming is what creates the payment record. Always verify against your actual bank or Cash App
       before you press it.
     {% endcall %}
-    <p class="{{ p }}">Check the <strong>Fund</strong> column as well as the amount. Rejection can include
-    a reason shown to the family. Use the status filter to revisit confirmed or rejected claims.
-    <strong>Recent Activity</strong> below the inbox records who performed changes such as confirmation,
-    charges, deletions, and transfers.</p>
+    <p class="{{ p }}">Check the <strong>Fund</strong> column as well as the amount. The menu at the top
+    switches between waiting, started, confirmed, rejected, cancelled, and all. The search box finds a
+    payment by code, name, or reference in every status. <strong>Recent Activity</strong> below the inbox
+    records who performed changes such as confirmation, charges, deletions, and transfers.</p>
+
+    <h3 class="{{ h3 }}">Money arrived but nothing is waiting for you</h3>
+    <ul class="{{ ul }}">
+      <li><strong>There's a code in the memo:</strong> search for it. The parent started the payment but
+      never tapped <strong>I sent it</strong>. Press <strong>I got this money</strong> and enter the amount
+      that really arrived.</li>
+      <li><strong>No code:</strong> press <strong>Record a payment I received</strong>. Pick the dancer or
+      family, the amount, the date, and the method. If the app already has a matching payment, it shows it
+      first. Choose <strong>It's this one</strong> so the money is not counted twice.</li>
+      <li><strong>A row says "Possibly already recorded":</strong> look at the dancer's ledger before you
+      confirm it. When you press <strong>Confirm</strong>, the app asks again before it records the money
+      a second time.</li>
+    </ul>
+    <p class="{{ p }}">A payment marked <strong>Not marked sent</strong> posts nothing. It stays under
+    <strong>Waiting for you</strong>, and on the parent's portal, until someone answers it. Reject it if you
+    know the money is not coming.</p>
 
     <h3 class="{{ h3 }}">Late fees</h3>
     <p class="{{ p }}">Set your default amount under <strong>Payment Methods → Late Fees</strong>,
@@ -888,8 +924,12 @@ Search narrows the page; Print includes the full manual and can save a PDF.</p>
       <li><strong>Send test to me</strong> emails the message - attachments and all - to your own
       address only, with [TEST] on the subject. Nothing is sent to parents and nothing goes in the
       history. Read it, fix anything, then hit Send.</li>
-      <li><strong>Send a copy to me</strong> (checked by default) puts your own address on the real
-      send, so you get exactly what the parents got, when they got it.</li>
+      <li><strong>Send a copy to me</strong> puts your own address on the real send, so you get
+      exactly what the parents got, when they got it. It starts unticked. The app remembers your
+      last choice for your login, so tick it once if you always want the copy.</li>
+      <li>The studio's Gmail keeps every message it sends in its <strong>Sent</strong> folder, one for
+      each address. That is Gmail's own record, not a copy to your inbox, and the app can't turn it
+      off.</li>
       <li>In <strong>Message History</strong>, click <strong>View</strong> on any message to see the
       full text and every address it went to, with Copy and Download buttons.</li>
     </ul>

@@ -16,7 +16,9 @@ showed them. What has to hold now:
      sender only. Nothing is stored, nobody else is mailed, the subject is
      prefixed [TEST], and it refuses cleanly when email isn't configured.
   3. "Send a copy to me" adds the sender's address to the real blast and it
-     shows up in the stored recipient list like any other.
+     shows up in the stored recipient list like any other. The box starts
+     unticked (Wilkanda was getting a copy of everything) and remembers each
+     staff login's last real send (Carollette wants hers).
   4. A sent message's list is downloadable, and the history API still carries
      the body and the addresses the detail panel renders.
   5. The roster export carries the second parent email too.
@@ -191,6 +193,13 @@ try:
         record("a test send stores nothing in history", Message.query.count() == before,
                f"{before} -> {Message.query.count()}")
 
+    def copy_box_ticked(client):
+        html = client.get("/messages").get_data(as_text=True)
+        tag = html[html.index('id="msg-copy-me"'):]
+        return " checked " in tag[:tag.index(">")]
+
+    record("the copy-me box starts unticked", not copy_box_ticked(staff))
+
     # Real send with copy_me.
     sent.clear()
     r = staff.post("/api/messages", data={"subject": "Real one", "body": "Hi all",
@@ -210,6 +219,8 @@ try:
     record("the sender's copy is not marked as a test",
            all(not s.startswith("[TEST]") for _, s, _ in sent), f"got {[s for _, s, _ in sent]}")
     mid = d.get("message_id")
+    record("ticking it is remembered for that login", copy_box_ticked(staff))
+    record("another staff login is not affected", not copy_box_ticked(teach))
     with app.app_context():
         m = Message.query.get(mid)
         record("the copy is stored with the recipients",
@@ -225,6 +236,7 @@ try:
     record("without copy-me the sender is not mailed",
            r.status_code == 201 and "wilkanda@example.test" not in {a for a, _, _ in sent},
            f"got {sorted({a for a, _, _ in sent})}")
+    record("sending without it unticks the box again", not copy_box_ticked(staff))
 finally:
     smtplib.SMTP = real_smtp
     app.config["MAIL_SERVER"] = None

@@ -107,7 +107,7 @@
                 {% endwith %}
                 
                 <!-- Login Form -->
-                <form class="space-y-6" method="POST" action="{{ url_for('auth.login') }}">
+                <form class="space-y-6" method="POST" action="{{ url_for('auth.login', next=request.args.get('next')) }}">
                     <div>
                         <label for="username" class="block text-sm font-medium text-ink-2">
                             Username or email

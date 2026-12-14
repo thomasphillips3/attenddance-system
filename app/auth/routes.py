@@ -69,7 +69,10 @@ def _clear_login_failures(key: str) -> None:
 @bp.route('/login', methods=['GET', 'POST'])
 def login():
     if current_user.is_authenticated:
-        return redirect(url_for('main.dashboard'))
+        # A reminder's "pay" link must still land on the pay flow when the
+        # parent is already signed in.
+        next_page = request.args.get('next')
+        return redirect(next_page if _is_safe_next(next_page) else url_for('main.dashboard'))
 
     if request.method == 'POST':
         if request.is_json:

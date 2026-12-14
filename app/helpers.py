@@ -367,6 +367,11 @@ def allocate_family_payment(student_ids: list[int], amount: float, fund: str) ->
 
 # --- Serializers ---
 
+def copy_me_setting_key(user_id: int) -> str:
+    """Setting key holding one staff login's last "Send a copy to me" choice."""
+    return f'messages_copy_me_user_{user_id}'
+
+
 def _dedupe_emails(candidates):
     """Trim, drop blanks, and de-dupe case-insensitively while keeping order.
     Two parents who typed the same address in different cases must not each get

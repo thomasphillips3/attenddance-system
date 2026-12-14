@@ -222,7 +222,11 @@ with app.app_context():
     D5 = DAY + timedelta(days=28)
     r = tap(t_sol, at(17, 0, D5))
     n = TapNotification.query.filter_by(tap_event_id=r.event.id).one()
-    outbox.drain_once(now=r.event.occurred_at + timedelta(minutes=25))
+    # send_after comes from the real clock, so lateness has to be measured on
+    # it too. Draining at a fixed date stops working once that date passes.
+    n.event.occurred_at = datetime.now()
+    db.session.commit()
+    outbox.drain_once(now=datetime.now() + timedelta(minutes=25))
     db.session.refresh(n)
     record("a notice 25 minutes late is skipped, not sent", n.status == "skipped"
            and n.reason == "too late to be useful")

@@ -55,6 +55,11 @@ jobs:
           RFID_ENABLED: "false"
         run: python tests/test_company_fund.py
 
+      - name: Parent payment flow
+        env:
+          RFID_ENABLED: "false"
+        run: python tests/test_payment_intents.py
+
       - name: Family credit harness
         env:
           RFID_ENABLED: "false"

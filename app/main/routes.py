@@ -11,7 +11,7 @@ from app import db
 from app.funds import FUNDS
 from app.helpers import (
     MAX_CARD_WEEKS, active_season, attendance_card_weeks, calc_balance,
-    has_company_activity_bulk, live_class_query,
+    copy_me_setting_key, has_company_activity_bulk, live_class_query,
 )
 from app.main import bp
 from app.models import (
@@ -267,7 +267,8 @@ def messages_page():
     locations = sorted(seen.values(), key=lambda l: l['name'].lower())
     student_rows = [{'id': s.id, 'name': s.full_name} for s in students]
     return render_template('messages/list.html', students=student_rows,
-                           classes=classes, locations=locations)
+                           classes=classes, locations=locations,
+                           copy_me_default=Setting.get_bool(copy_me_setting_key(current_user.id)))
 
 
 @bp.route('/rules')
