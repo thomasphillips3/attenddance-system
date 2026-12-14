@@ -283,20 +283,20 @@ def rows(invoice_id):
 
 
 before = balance(ids["ava"]) + balance(ids["ben"])
-r = hook("inv_family", email="harris@example.test")
+r = hook("inv_family", email="harris@example.test", cents=4700)
 got = rows("inv_family")
 record("an autopay invoice waits for approval", r.get_json()["status"] == "queued" and len(got) == 1
        and got[0][3:5] == ("pending", "square"),
        f"{r.get_json()} {got}")
-record("it matches the household by email", got[0][:2] == (None, ids["fam"]) and got[0][2] == 45.0, str(got))
+record("it matches the household by email", got[0][:2] == (None, ids["fam"]) and got[0][2] == 47.0, str(got))
 record("nothing posts until she confirms", balance(ids["ava"]) + balance(ids["ben"]) == before)
 record("admins are told", len(admin_mail) == 1, str(admin_mail))
-r = hook("inv_family", email="harris@example.test")
+r = hook("inv_family", email="harris@example.test", cents=4700)
 record("a redelivery adds nothing", r.get_json()["status"] == "already_recorded" and len(rows("inv_family")) == 1
        and len(admin_mail) == 1, r.get_data(as_text=True))
 r = studio.post(f"/api/pending-payments/{got[0][5]}/confirm", json={})
 record("confirming splits it across the family", r.status_code == 200
-       and round(before - balance(ids["ava"]) - balance(ids["ben"]), 2) == 45.0, r.get_data(as_text=True))
+       and round(before - balance(ids["ava"]) - balance(ids["ben"]), 2) == 47.0, r.get_data(as_text=True))
 
 hook("inv_lookup", customer_id="cust_1")
 record("the email is looked up when the event omits it", rows("inv_lookup")[0][1] == ids["fam"], str(rows("inv_lookup")))
@@ -323,6 +323,47 @@ record("a failed autopay is logged and mailed once",
        r1.get_json()["status"] == "logged" and r2.get_json()["status"] == "already_recorded"
        and logged == 1 and len(admin_mail) == sent + 1 and not rows("inv_declined"),
        f"{r1.get_json()} {r2.get_json()} {logged}")
+
+# ── One transfer, one credit ──
+before = balance(ids["zed"])
+r = studio.post("/api/pending-payments/record",
+                json={"student_id": ids["zed"], "amount": 61, "method": "zelle", "reference": "BANK-778899"})
+record("studio records a bank payment", r.status_code == 201, r.get_data(as_text=True))
+with app.app_context():
+    twin = PendingPayment(student_id=ids["zed"], parent_id=1, amount=61, method="zelle", fund="studio",
+                          status="pending", ref_code="TWIN22")
+    other = PendingPayment(student_id=ids["zed"], parent_id=1, amount=59, method="zelle", fund="studio",
+                           status="pending", ref_code="TWIN33", reference="BANK-778899")
+    db.session.add_all([twin, other])
+    db.session.commit()
+    twin_id, other_id = twin.id, other.id
+r = studio.post(f"/api/pending-payments/{twin_id}/confirm", json={})
+record("confirming a later report of it is stopped",
+       r.status_code == 409 and r.get_json()["possible_duplicate"] and balance(ids["zed"]) == before - 61,
+       r.get_data(as_text=True))
+r = studio.post(f"/api/pending-payments/{other_id}/confirm", json={})
+record("a matching reference is caught even when the amount differs",
+       r.status_code == 409 and r.get_json().get("possible_duplicate"), r.get_data(as_text=True))
+r = studio.post(f"/api/pending-payments/{twin_id}/confirm", json={"force": True})
+record("she can still record a true second payment",
+       r.status_code == 200 and balance(ids["zed"]) == before - 122, r.get_data(as_text=True))
+
+r = hook("inv_noamount", email="nobody@example.test", cents=0)
+got = rows("inv_noamount")
+record("a paid invoice with no amount is still queued", r.get_json()["status"] == "queued" and got and got[0][2] == 0,
+       f"{r.get_json()} {got}")
+r = studio.post(f"/api/pending-payments/{got[0][5]}/confirm", json={"student_id": ids["zed"]})
+record("it can't be confirmed without an amount", r.status_code == 400, r.get_data(as_text=True))
+hook("inv_noamount", email="nobody@example.test", cents=1234)
+record("a later notice fills the amount in", rows("inv_noamount")[0][2] == 12.34, str(rows("inv_noamount")))
+
+first = intent(mom, amount=33).get_json()
+again = intent(mom, amount=33).get_json()
+fresh = intent(mom, amount=33, new=True).get_json()
+record("a repeat says it resumed the same code",
+       again["resumed"] and again["pending_payment"]["ref_code"] == first["pending_payment"]["ref_code"], str(again))
+record("a second transfer gets its own code",
+       not fresh["resumed"] and fresh["pending_payment"]["ref_code"] != first["pending_payment"]["ref_code"], str(fresh))
 
 print(f"\nSUMMARY: {sum(results)}/{len(results)} passed.")
 sys.exit(0 if all(results) else 1)

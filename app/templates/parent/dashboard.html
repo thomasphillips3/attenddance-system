@@ -9,6 +9,9 @@
 
     <div id="toast" class="hidden mb-4 p-3 rounded-xl text-sm font-medium"></div>
 
+    {# Above the balances: an unanswered "did you send this?" must not be buried. #}
+    <div id="pending-claims" class="mb-5"></div>
+
     {% if not children %}
     <div class="bg-surface border border-line rounded-2xl shadow-soft p-8 text-center text-ink-2">
         <i class="fas fa-user-group text-3xl text-ink-3 mb-3"></i>
@@ -246,7 +249,6 @@
         <div class="px-5 py-3.5 border-b border-line"><h2 class="font-bold text-ink"><i class="fas fa-receipt mr-2 text-ink-3"></i>Payments</h2></div>
         <div class="p-5">
             <div id="payment-plans" class="mb-6"></div>
-            <div id="pending-claims" class="mb-6"></div>
             <div class="text-[11px] font-bold uppercase tracking-[.09em] text-ink-3 mb-2">History</div>
             <div id="payment-history" class="text-sm text-ink-3">Loading…</div>
         </div>
@@ -297,6 +299,10 @@
             </div>
 
             <div id="pay-send" class="hidden">
+                <div id="pay-resumed" class="hidden mb-3 rounded-xl border border-warn/30 bg-warn/10 p-3 text-sm text-ink-2">
+                    You started this payment earlier, so it has the same code. If you already sent that money, tap <b>I sent</b> below first.
+                    <button onclick="startPayment(payIntent.pending_payment.method, true)" class="mt-2 block text-sm font-bold text-primary-700 hover:underline">This is a second, separate payment. Give me a new code.</button>
+                </div>
                 <p class="text-sm text-ink-2 mb-3"><b>1.</b> Send <b id="pay-send-amount"></b> and put this code in the memo:</p>
                 <div class="flex items-center justify-between gap-3 rounded-xl border-2 border-dashed border-primary-300 bg-primary-50 px-4 py-3 mb-1">
                     <span id="pay-code" class="font-mono text-3xl font-bold tracking-widest text-primary-800 select-all"></span>
@@ -532,13 +538,14 @@ function openPay(type, id, name, amount, fund) {
     loadPayItems();
 }
 
-async function startPayment(method) {
+async function startPayment(method, isNew) {
     // A double tap must not start the same payment twice.
     if (payBusy) return;
     const amount = currentAmount();
     if (!amount) { payError('Enter an amount first.'); return; }
     const body = {amount, method, fund: payTarget.fund};
     body[payTarget.type === 'family' ? 'family_id' : 'student_id'] = payTarget.id;
+    if (isNew) body.new = true;
     payBusy = true;
     try {
         showSend(await payApi('/api/payments/intent', body));
@@ -553,6 +560,7 @@ function showSend(data) {
     payTarget = {type: p.family_id && !p.student_id ? 'family' : 'student',
                  id: p.student_id || p.family_id, name: p.who, amount: parseFloat(p.amount), fund: p.fund};
     document.getElementById('pay-target').textContent = FUND_LABELS[p.fund] + ' balance for ' + p.who;
+    document.getElementById('pay-resumed').classList.toggle('hidden', !data.resumed);
     document.getElementById('pay-send-amount').textContent = '$' + p.amount;
     document.getElementById('pay-code').textContent = p.ref_code;
     document.getElementById('pay-copy').textContent = 'Copy';
@@ -611,7 +619,7 @@ function closePay() {
     // Leaving step 2 without answering: the card below keeps asking.
     if (payIntent) {
         payIntent = null;
-        toast('If you sent the money, tap "I sent it" in the Payments section so the studio can apply it.', false);
+        toast('If you sent the money, tap "Yes, I sent it" at the top of this page so the studio can apply it.', false);
         loadMyPayments();
     }
 }

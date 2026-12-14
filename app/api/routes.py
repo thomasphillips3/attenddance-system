@@ -4165,7 +4165,7 @@ CONFIRMABLE_STATUSES = ('started', 'pending', 'cancelled')
 REF_CODE_ALPHABET = 'ACDEFGHJKMNPQRTUVWXY34679'
 _INTENT_REUSE_WINDOW = timedelta(days=7)
 _MAX_STARTED_PER_PARENT = 20
-_DUPLICATE_WINDOW = timedelta(days=7)
+_DUPLICATE_WINDOW = timedelta(days=21)
 # Serialises check-then-insert when the studio records money by hand (double
 # click, two tabs). Production runs one gunicorn worker with threads.
 _record_payment_lock = threading.Lock()
@@ -4298,9 +4298,10 @@ def claim_payment():
                     'pending_payment': _pending_to_dict(p)}), 201
 
 
-def _intent_response(p, destination, status=200):
+def _intent_response(p, destination, status=200, resumed=False):
     name = p.student.full_name if p.student else p.family.name
     return jsonify({
+        'resumed': resumed,
         'pending_payment': _pending_to_dict(p),
         'memo': f'{p.ref_code} {name}',
         'destination': destination,
@@ -4335,8 +4336,9 @@ def create_payment_intent():
         return jsonify({'error': "That payment method isn't set up. Pick another one."}), 400
 
     # Tapping the same button again (or coming back later) reuses the row and
-    # its code instead of piling up duplicates in the studio's inbox.
-    existing = (PendingPayment.query
+    # its code instead of piling up duplicates. The parent is told, and can ask
+    # for a new code (`new`) when this is a second, separate transfer.
+    existing = None if _truthy(data.get('new')) else (PendingPayment.query
                 .filter(PendingPayment.parent_id == current_user.id,
                         PendingPayment.status == 'started',
                         PendingPayment.student_id == student_id,
@@ -4347,7 +4349,7 @@ def create_payment_intent():
                         PendingPayment.created_at >= datetime.utcnow() - _INTENT_REUSE_WINDOW)
                 .order_by(desc(PendingPayment.created_at)).first())
     if existing:
-        return _intent_response(existing, destination)
+        return _intent_response(existing, destination, resumed=True)
 
     open_count = PendingPayment.query.filter_by(parent_id=current_user.id, status='started').count()
     if open_count >= _MAX_STARTED_PER_PARENT:
@@ -4442,12 +4444,13 @@ def _target_filter(student_id, family_id):
     return ids, or_(*clauses)
 
 
-def _recent_same_payment(student_id, family_id, fund, amount):
-    """Payments of this amount already on the books for this dancer or family
-    in the last week, as short descriptions. Used to warn before the same money
-    is credited twice."""
+def _recent_same_payment(student_id, family_id, fund, amount, refs=()):
+    """Payments that look like this money already on the books, as short
+    descriptions: the same amount in the last three weeks, or any payment
+    quoting the same code or reference. Used before crediting it again."""
     if not student_id and not family_id:
         return []
+    amount = float(amount)  # a stored row hands over a Decimal
     ids, target = _target_filter(student_id, family_id)
     since = datetime.utcnow() - _DUPLICATE_WINDOW
     claims = PendingPayment.query.filter(
@@ -4456,14 +4459,33 @@ def _recent_same_payment(student_id, family_id, fund, amount):
     found = [f'${float(c.amount):.2f} {c.method} confirmed {c.reviewed_at:%b %d} for {_pending_who(c)}'
              for c in claims]
     linked = {c.transaction_id for c in claims}
-    txns = Transaction.query.filter(
+
+    payments = Transaction.query.filter(
         Transaction.student_id.in_(ids), Transaction.type == 'payment',
-        Transaction.fund == fund, Transaction.amount == amount,
-        Transaction.category != 'transfer',
-        Transaction.transaction_date >= since.date()).all()
-    found += [f'${float(t.amount):.2f} {t.payment_method or "payment"} recorded '
+        Transaction.fund == fund, Transaction.category != 'transfer')
+    # By the day it was received OR the day it was typed in, so money entered
+    # today with last month's date still counts.
+    recent = payments.filter(or_(Transaction.transaction_date >= since.date(),
+                                 Transaction.created_at >= since)).all()
+    # One family payment is stored as a row per dancer; add those back together.
+    splits = {}
+    for t in recent:
+        splits.setdefault((t.transaction_date, t.description, t.payment_method), []).append(t)
+    matches = {}
+    for group in splits.values():
+        if len(group) > 1 and abs(sum(float(t.amount) for t in group) - amount) < 0.005:
+            if not linked.intersection(t.id for t in group):
+                matches[group[0].id] = (group[0], amount)
+    for t in recent:
+        if abs(float(t.amount) - amount) < 0.005:
+            matches[t.id] = (t, float(t.amount))
+    for ref in refs:
+        if ref and len(ref) >= 6:  # "cash" or "tuition" would match everything
+            for t in payments.filter(Transaction.description.contains(ref, autoescape=True)).all():
+                matches.setdefault(t.id, (t, float(t.amount)))
+    found += [f'${value:.2f} {t.payment_method or "payment"} recorded '
               f'{t.transaction_date:%b %d} for {t.student.full_name}'
-              for t in txns if t.id not in linked]
+              for tid, (t, value) in matches.items() if tid not in linked]
     return found
 
 
@@ -4647,7 +4669,20 @@ def confirm_pending_payment(pid):
     received_on, derr = _received_on(data)
     if derr:
         return derr
+    if amount <= 0:
+        return jsonify({'error': 'Enter the amount that arrived.'}), 400
 
+    # One at a time: two rows for one transfer must not both pass the check.
+    with _record_payment_lock:
+        # Loaded before the lock: a second click may have confirmed it since.
+        db.session.refresh(p)
+        if p.status not in CONFIRMABLE_STATUSES:
+            return jsonify({'error': f'Already {p.status}'}), 400
+        return _confirm_checked(p, data, amount, received_on)
+
+
+def _confirm_checked(p, data, amount, received_on):
+    """The rest of a confirm, run while holding _record_payment_lock."""
     # A Square payment from an address no family has yet: the studio says whose.
     if not p.student_id and not p.family_id:
         if not data.get('student_id') and not data.get('family_id'):
@@ -4664,6 +4699,14 @@ def confirm_pending_payment(pid):
         p.family_id = None if student_id else family_id
         db.session.flush()
         db.session.refresh(p)
+
+    if not _truthy(data.get('force')):
+        already = _recent_same_payment(p.student_id, p.family_id, p.fund, amount,
+                                       (p.ref_code, p.reference))
+        if already:
+            db.session.rollback()
+            return jsonify({'error': 'This may already be recorded.', 'possible_duplicate': True,
+                            'already_recorded': already}), 409
 
     result, failed = _post_pending(p, data, amount, received_on)
     if failed:
@@ -5161,17 +5204,19 @@ def _match_payer(email):
 def _queue_square_payment(invoice):
     """Put a paid Square invoice the app did not create into Pending, once."""
     invoice_id = _clean_str(invoice.get('id'), 100)
+    # 0 when the notice carries no amount: still queued, the studio fills it in.
     amount = _invoice_paid_amount(invoice)
-    if amount <= 0:
-        logger.warning("Square invoice %s is PAID but carries no amount", invoice_id)
-        return jsonify({'status': 'ignored'}), 200
     email = _invoice_recipient_email(invoice)
     # PendingPayment.parent_id is required, so a Square row carries an admin id.
     admin = User.query.filter_by(role='admin').order_by(User.id).first()
     if not admin:
         return jsonify({'error': 'No admin account'}), 500
     with _record_payment_lock:  # Square redelivers; check and insert as one step
-        if PendingPayment.query.filter_by(source='square', reference=invoice_id).first():
+        queued = PendingPayment.query.filter_by(source='square', reference=invoice_id).first()
+        if queued:
+            if queued.status == 'pending' and float(queued.amount) <= 0 < amount:
+                queued.amount = amount
+                db.session.commit()
             return jsonify({'status': 'already_recorded'}), 200
         student_id, family_id = _match_payer(email)
         payer = ' '.join(filter(None, [_invoice_recipient_name(invoice), f'<{email}>' if email else '']))
@@ -5181,12 +5226,13 @@ def _queue_square_payment(invoice):
             note=f'Square invoice paid by {payer or "an unknown customer"}', status='pending',
             sent_at=datetime.utcnow())
         db.session.add(p)
+        collected = f'${amount:.2f}' if amount > 0 else 'an amount the notice did not include'
         AuditLog.record(None, 'payment.square_queued',
-                        f'${amount:.2f} from Square invoice {invoice_id} is waiting for approval')
+                        f'Square invoice {invoice_id} ({collected}) is waiting for approval')
         db.session.commit()
     _email_admins(
         f'Square payment to confirm - {_pending_who(p)}',
-        f'Square collected ${amount:.2f} from {payer or "an unknown customer"} '
+        f'Square collected {collected} from {payer or "an unknown customer"} '
         f'(invoice {invoice_id}).\n\nConfirm it in the Pending Payments page.')
     return jsonify({'status': 'queued'}), 200
 

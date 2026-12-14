@@ -273,6 +273,11 @@ async function postJson(url, body) {
 // Confirm one row, asking for whatever the server still needs to know.
 async function sendConfirm(id, body) {
     let {res, data} = await postJson(`/api/pending-payments/${id}/confirm`, body);
+    if (res.status === 409 && data.possible_duplicate) {
+        if (!confirm(`This may already be recorded:\n\n${data.already_recorded.join('\n')}\n\nRecord it again?`)) return;
+        body = {...body, force: true};
+        ({res, data} = await postJson(`/api/pending-payments/${id}/confirm`, body));
+    }
     if (res.status === 409 && data.needs_allocation) {
         // The claimant isn't linked to every dancer in the family, so the
         // server won't guess who it was for. Ask for each dancer's share.
@@ -297,16 +302,15 @@ async function confirmPay(id) {
     // and confirming it must never touch the studio balance.
     const fund = FUND_LABELS[p.fund] || p.fund;
     const body = {};
-    if (p.status !== 'pending') {
-        // Nobody said this was sent, so take the amount from the bank alert.
-        const v = prompt(`How much arrived for ${p.who}? It will reduce the ${fund} balance.`, p.amount);
+    const known = parseFloat(p.amount) > 0;
+    if (p.status !== 'pending' || !known) {
+        // Nobody stated the amount as sent, so take it from the bank or Square.
+        const v = prompt(`How much arrived for ${p.who}? It will reduce the ${fund} balance.`, known ? p.amount : '');
         if (v === null) return;
         body.amount = v;
     } else if (!confirm(`Confirm this payment? It will be recorded and the ${fund} balance reduced.`)) {
         return;
     }
-    if ((p.already_recorded || []).length &&
-        !confirm(`This may already be recorded:\n\n${p.already_recorded.join('\n')}\n\nRecord it again?`)) return;
     try {
         if (!p.student_id && !p.family_id) { openAssign(p, body); return; }
         await sendConfirm(id, body);
