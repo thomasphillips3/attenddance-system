@@ -273,6 +273,15 @@ async function postJson(url, body) {
 // Confirm one row, asking for whatever the server still needs to know.
 async function sendConfirm(id, body) {
     let {res, data} = await postJson(`/api/pending-payments/${id}/confirm`, body);
+    if (res.status === 409 && data.needs_fund) {
+        // No default: a wrong guess credits the other organisation's balance.
+        const v = prompt(data.error + '\n\nType "studio" or "company".', '');
+        if (v === null) return;
+        const fund = v.trim().toLowerCase();
+        if (!FUND_LABELS[fund]) { showMsg('Type "studio" or "company".', false); return; }
+        body = {...body, fund};
+        ({res, data} = await postJson(`/api/pending-payments/${id}/confirm`, body));
+    }
     if (res.status === 409 && data.possible_duplicate) {
         if (!confirm(`This may already be recorded:\n\n${data.already_recorded.join('\n')}\n\nRecord it again?`)) return;
         body = {...body, force: true};

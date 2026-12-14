@@ -491,6 +491,19 @@ warned = " ".join(r.get_json().get("already_recorded", []))
 record("the warning lists the rows it added up, not one claimed payment",
        "Ava" in warned and "Ben" in warned and "$41.00" in warned and "separate ones" in warned, warned)
 
+with app.app_context():
+    db.session.add(Transaction(student_id=ids["zed"], type="charge", amount=88, category="company_other",
+                               fund="company", created_by=1, transaction_date=date.today()))
+    db.session.commit()
+sq = add_row(amount=88, source="square", method="square", reference="inv_company")
+r = confirm(sq)
+record("a Square payment for a Company dancer asks which balance",
+       r.status_code == 409 and r.get_json().get("needs_fund") and not ledger(88), r.get_data(as_text=True))
+record("an unknown fund is refused", confirm(sq, fund="pizza").status_code == 400)
+r = confirm(sq, fund="company")
+record("and posts to the one chosen", r.status_code == 200 and ledger(88)[0].fund == "company",
+       r.get_data(as_text=True))
+
 page = anon.get("/auth/login?next=/parent?pay%3D1").get_data(as_text=True)
 record("the sign-in form keeps the pay link", 'action="/auth/login?next=' in page)
 

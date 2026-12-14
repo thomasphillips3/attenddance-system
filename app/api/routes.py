@@ -4712,6 +4712,14 @@ def confirm_pending_payment(pid):
         return _confirm_checked(p, data, amount, received_on)
 
 
+def _has_company_money(p):
+    """Whether any dancer this payment could be for is involved with the Company."""
+    ids, _ = _target_filter(p.student_id, p.family_id)
+    return bool(
+        Transaction.query.filter(Transaction.student_id.in_(ids), Transaction.fund == 'company').first()
+        or CompanyMembership.query.filter(CompanyMembership.student_id.in_(ids)).first())
+
+
 def _confirm_checked(p, data, amount, received_on):
     """The rest of a confirm, run while holding _record_payment_lock."""
     # A Square payment from an address no family has yet: the studio says whose.
@@ -4730,6 +4738,19 @@ def _confirm_checked(p, data, amount, received_on):
         p.family_id = None if student_id else family_id
         db.session.flush()
         db.session.refresh(p)
+
+    # A Dashboard invoice doesn't say whose money it is. Queued as studio, but a
+    # Company family's payment may belong to the Foundation, so the studio says.
+    if p.source == 'square':
+        fund = _clean_str(data.get('fund')).lower()
+        if fund and not is_fund(fund):
+            db.session.rollback()
+            return jsonify({'error': 'Invalid fund'}), 400
+        if not fund and _has_company_money(p):
+            db.session.rollback()
+            return jsonify({'error': 'Square doesn\'t say which balance this is for.',
+                            'needs_fund': True}), 409
+        p.fund = fund or p.fund
 
     # The studio read these off the bank alert. A Square row's reference is its
     # invoice id, which stops a redelivery queueing it twice, so it stays.
