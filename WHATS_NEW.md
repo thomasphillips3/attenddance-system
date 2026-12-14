@@ -4,7 +4,7 @@
 
 - **Parents start in the app.** The portal shows your Zelle name, Cash App tag, and payment links only after a parent enters an amount and picks a method.
 - **Every payment has a code.** Parents put it in the memo, so you can match your bank alert to the right family.
-- **See who started but never finished.** Pending has a "Started, not marked sent" view. Press "I got this money" when the money is there.
+- **See who started but never finished.** Pending lists them as "Not marked sent", below the reported ones. Press "I got this money" when the money is there.
 - **Record money yourself.** "Record a payment I received" covers money that arrived without a report. It warns you before anything gets counted twice.
 - **Parents see rejections.** A rejected payment shows as not applied, with your reason.
 - **Autopay through Square.** Set up a recurring invoice in Square with automatic payments. Each payment waits in Pending for you to confirm. Failed charges email you.

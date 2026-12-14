@@ -7,12 +7,12 @@
     <div>
         <div class="text-[11px] font-bold uppercase tracking-[.09em] text-primary-600">Money</div>
         <h1 class="font-display text-3xl text-ink leading-tight mt-1">Pending Payments</h1>
-        <p class="mt-1 text-sm text-ink-2">Confirm payments parents sent via Zelle, Cash App, etc. Match your bank or Cash App alert by the code in the memo.</p>
+        <p class="mt-1 text-sm text-ink-2">Confirm payments parents sent via Zelle, Cash App, etc. Match your bank or Cash App alert by the code in the memo. Rows marked "Not marked sent" were started by a parent who never tapped "I sent it".</p>
     </div>
     <div class="flex flex-wrap gap-2">
         <input type="search" id="pay-search" oninput="searchPending()" placeholder="Code, name or reference" aria-label="Search payments" class="bg-surface border border-line-2 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400">
         <select id="status-filter" onchange="loadPending()" aria-label="Status" class="bg-surface border border-line-2 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400">
-            <option value="pending">Waiting for you</option>
+            <option value="open">Waiting for you</option>
             <option value="started">Started, not marked sent</option>
             <option value="confirmed">Confirmed</option>
             <option value="rejected">Rejected</option>

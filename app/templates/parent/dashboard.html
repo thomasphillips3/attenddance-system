@@ -643,7 +643,7 @@ function renderPending(rows) {
     const card = (css, title, icon, body) => `<div class="${css} border rounded-2xl p-4 mb-3">
         <h3 class="text-sm font-bold mb-2"><i class="fas ${icon} mr-1"></i>${title}</h3>${body}</div>`;
     let html = '';
-    const started = rows.filter(p => p.status === 'started' && recent(p.created_at, 30));
+    const started = rows.filter(p => p.status === 'started');  // until answered
     if (started.length) {
         html += card('bg-danger/10 border-danger/30', 'Did you send this?', 'fa-circle-question', started.map(p => `
             <div class="py-2 border-b border-line last:border-0">

@@ -172,6 +172,10 @@ record("a cancelled one can't then be marked sent",
        mom.post(f"/api/payments/intent/{oid}/sent", json={}).status_code == 400)
 
 # ── 3. Studio inbox ──
+rows = studio.get("/api/pending-payments?status=open").get_json()["pending_payments"]
+states = [x["status"] for x in rows]
+record("the main inbox lists reported rows, then unfinished ones",
+       set(states) == {"pending", "started"} and states == sorted(states), str(states))
 rows = studio.get("/api/pending-payments?status=started").get_json()["pending_payments"]
 record("the studio can see started payments", rows and all(x["status"] == "started" for x in rows), str(rows))
 rows = studio.get(f"/api/pending-payments?status=pending&q={code.lower()}").get_json()["pending_payments"]
@@ -327,6 +331,14 @@ hook("inv_partial_household", email="dad@example.test", cents=1400)
 record("a partial login outranks the household field", rows("inv_partial_household")[0][:2] == (ids["ava"], None),
        str(rows("inv_partial_household")))
 
+with app.app_context():
+    for child in ("ava", "ben"):
+        Student.query.get(ids[child]).parent_email_2 = "dad@example.test"
+    db.session.commit()
+hook("inv_partial_everywhere", email="dad@example.test", cents=1500)
+record("a partial login is never suggested a family split",
+       rows("inv_partial_everywhere")[0][:2] == (None, None), str(rows("inv_partial_everywhere")))
+
 hook("inv_stranger", email="nobody@example.test")
 got = rows("inv_stranger")
 record("an unknown payer still reaches the inbox", got and got[0][:2] == (None, None), str(got))
@@ -460,8 +472,11 @@ with app.app_context():
 for n in range(20):
     add_row(student_id=ids["ava"], parent_id=mom_id, amount=500 + n, status="started",
             ref_code=f"STALE{n}", created_at=long_ago)
+mine = mom.get("/api/my-payments").get_json()["pending"]
+record("old unfinished payments stay on the portal",
+       sum(x["status"] == "started" for x in mine) == 20, str(len(mine)))
 r = intent(mom, amount=19)
-record("unfinished payments she can no longer see don't block her", r.status_code == 201, r.get_data(as_text=True))
+record("so they count against the limit", r.status_code == 429, r.get_data(as_text=True))
 
 page = anon.get("/auth/login?next=/parent?pay%3D1").get_data(as_text=True)
 record("the sign-in form keeps the pay link", 'action="/auth/login?next=' in page)

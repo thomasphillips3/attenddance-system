@@ -4166,8 +4166,6 @@ REF_CODE_ALPHABET = 'ACDEFGHJKMNPQRTUVWXY34679'
 _INTENT_REUSE_WINDOW = timedelta(days=7)
 _MAX_STARTED_PER_PARENT = 20
 _DUPLICATE_WINDOW = timedelta(days=21)
-# How long "Did you send this?" stays on the portal (renderPending in parent/dashboard.html).
-_STARTED_SHOWN = timedelta(days=30)
 # Serialises check-then-insert when the studio records money by hand (double
 # click, two tabs). Production runs one gunicorn worker with threads.
 _record_payment_lock = threading.Lock()
@@ -4353,9 +4351,7 @@ def create_payment_intent():
     if existing:
         return _intent_response(existing, destination, resumed=True)
 
-    open_count = PendingPayment.query.filter(
-        PendingPayment.parent_id == current_user.id, PendingPayment.status == 'started',
-        PendingPayment.created_at >= datetime.utcnow() - _STARTED_SHOWN).count()
+    open_count = PendingPayment.query.filter_by(parent_id=current_user.id, status='started').count()
     if open_count >= _MAX_STARTED_PER_PARENT:
         return jsonify({'error': 'You have several unfinished payments. Finish or cancel one '
                                  'under "Did you send this?" at the top of this page.'}), 429
@@ -4500,7 +4496,8 @@ def _recent_same_payment(student_id, family_id, fund, amount, refs=(), started=N
 @bp.route('/pending-payments', methods=['GET'])
 @login_required
 def list_pending_payments():
-    """The studio's inbox. `status` picks a tab; `q` searches every status by
+    """The studio's inbox. `status` picks a tab ('open' is what still needs an
+    answer: reported, then never marked sent); `q` searches every status by
     payment code, reference or name, for matching a bank alert."""
     err = _admin_only()
     if err:
@@ -4514,9 +4511,13 @@ def list_pending_payments():
                  .filter(or_(*[column.icontains(q, autoescape=True) for column in (
                      PendingPayment.ref_code, PendingPayment.reference,
                      Student.first_name + ' ' + Student.last_name, Family.name)])))
+    elif status == 'open':
+        query = query.filter(PendingPayment.status.in_(OPEN_STATUSES))
     elif status and status != 'all':
         query = query.filter(PendingPayment.status == status)
-    rows = query.order_by(desc(PendingPayment.created_at)).limit(200).all()
+    # Reported payments first, so unfinished ones never push them off the list.
+    rows = query.order_by(PendingPayment.status != 'pending',
+                          desc(PendingPayment.created_at)).limit(200).all()
     result = []
     for p in rows:
         row = _pending_to_dict(p)
@@ -4850,9 +4851,11 @@ def my_payments():
         return jsonify({'pending': [], 'history': []})
 
     student_ids = list(_parent_student_ids(current_user))
+    # Unfinished ones come first so newer history can't push them out.
     pending = (PendingPayment.query
                .filter_by(parent_id=current_user.id)
-               .order_by(desc(PendingPayment.created_at)).limit(50).all())
+               .order_by(PendingPayment.status != 'started',
+                         desc(PendingPayment.created_at)).limit(50).all())
 
     history = []
     plans = []
@@ -5208,8 +5211,9 @@ def _match_payer(email):
     """(student_id, family_id) for a payer's email address. Never both.
 
     A family is returned only when the address speaks for every dancer in it: it
-    is the household's own, or each dancer matched. Anything less would split one
-    child's money across siblings. (None, None) means the studio picks."""
+    is the household's own, or each dancer matched, and no parent login with the
+    address is linked to only some of them. Anything less would split one child's
+    money across siblings. (None, None) means the studio picks."""
     if not email:
         return None, None
 
@@ -5232,9 +5236,9 @@ def _match_payer(email):
     if len(households) == 1 and not loners:
         family_id = next(iter(households))
         active = {s.id for s in Family.query.get(family_id).students.filter_by(is_active=True)}
-        # A login linked to only some of the dancers outranks the household field.
-        household_address = bool(families) and all(active <= linked for linked in accounts)
-        if active and (household_address or active <= set(students)):
+        # A login linked to only some of the dancers outranks the other fields.
+        partial = any(not active <= linked for linked in accounts)
+        if active and not partial and (families or active <= set(students)):
             return None, family_id
     if len(students) == 1:
         student = next(iter(students.values()))
