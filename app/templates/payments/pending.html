@@ -279,12 +279,12 @@ async function sendConfirm(id, body) {
         ({res, data} = await postJson(`/api/pending-payments/${id}/confirm`, body));
     }
     if (res.status === 409 && data.needs_allocation) {
-        // The claimant isn't linked to every dancer in the family, so the
-        // server won't guess who it was for. Ask for each dancer's share.
+        // The server won't guess which dancer this was for. Ask for each
+        // share, starting from the split it would suggest.
         alert(data.error + `\n\nEnter how much of the $${data.amount} goes to each dancer (0 to skip).`);
         const allocations = [];
         for (const s of data.students) {
-            const v = prompt(`${s.name}${s.linked_to_claimant ? ' (linked to this parent)' : ''}: amount`, '0');
+            const v = prompt(`${s.name}${s.linked_to_claimant ? ' (linked to this parent)' : ''}: amount`, s.suggested || '0');
             if (v === null) return;
             const amt = parseFloat(v);
             if (amt > 0) allocations.push({student_id: s.id, amount: amt});

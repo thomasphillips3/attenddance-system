@@ -295,6 +295,12 @@ r = hook("inv_family", email="harris@example.test", cents=4700)
 record("a redelivery adds nothing", r.get_json()["status"] == "already_recorded" and len(rows("inv_family")) == 1
        and len(admin_mail) == 1, r.get_data(as_text=True))
 r = studio.post(f"/api/pending-payments/{got[0][5]}/confirm", json={})
+asked = r.get_json()
+record("she is asked which dancer before a shared address splits it",
+       r.status_code == 409 and asked.get("needs_allocation")
+       and round(sum(float(s["suggested"]) for s in asked["students"]), 2) == 47.0, r.get_data(as_text=True))
+r = studio.post(f"/api/pending-payments/{got[0][5]}/confirm", json={"allocations": [
+    {"student_id": s["id"], "amount": s["suggested"]} for s in asked["students"] if float(s["suggested"]) > 0]})
 record("confirming splits it across the family", r.status_code == 200
        and round(before - balance(ids["ava"]) - balance(ids["ben"]), 2) == 47.0, r.get_data(as_text=True))
 

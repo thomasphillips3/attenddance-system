@@ -4573,24 +4573,31 @@ def _post_pending(p, data, amount, received_on):
             if abs(sum(a for _, a in allocations) - amount) > 0.005:
                 return None, (jsonify({'error': f'The shares must add up to ${amount:.2f}'}), 400)
         else:
-            # A parent can only see (and so only claim for) the dancers they
-            # are linked to. If this family has other active dancers - a claim
-            # made before that rule, or links that changed since - an automatic
-            # split could credit the whole payment to the wrong child. Stop and
-            # have the admin split it by hand.
+            # Stop and have the admin split it when an automatic split could
+            # credit the whole payment to the wrong child:
+            #  - a parent can only claim for dancers they are linked to, and the
+            #    family may have others (an older claim, or links changed);
+            #  - a Square invoice names an email, never a dancer.
+            reason, linked_ids = None, None
             if p.parent and p.parent.is_parent:
                 linked_ids = _parent_student_ids(p.parent)
                 if {s.id for s in students} - linked_ids:
-                    return None, (jsonify({
-                        'error': ("This family payment came from a parent linked to only some of "
-                                  "the family's dancers. Split it by hand so the right dancers are "
-                                  "credited."),
-                        'needs_allocation': True,
-                        'amount': f'{amount:.2f}',
-                        'students': [{'id': s.id, 'name': s.full_name,
-                                      'linked_to_claimant': s.id in linked_ids}
-                                     for s in students],
-                    }), 409)
+                    reason = ("This family payment came from a parent linked to only some of "
+                              "the family's dancers. Split it by hand so the right dancers are "
+                              "credited.")
+            elif p.source == 'square' and len(students) > 1:
+                reason = "Square doesn't say which dancer this was for. Check the split before it posts."
+            if reason:
+                suggested = dict(allocate_family_payment([s.id for s in students], amount, p.fund))
+                return None, (jsonify({
+                    'error': reason,
+                    'needs_allocation': True,
+                    'amount': f'{amount:.2f}',
+                    'students': [{'id': s.id, 'name': s.full_name,
+                                  'suggested': f'{suggested.get(s.id, 0):.2f}',
+                                  'linked_to_claimant': linked_ids is not None and s.id in linked_ids}
+                                 for s in students],
+                }), 409)
             allocations = allocate_family_payment([s.id for s in students], amount, p.fund)
         if not allocations:
             # Nobody owed and no students — record against first student if any
