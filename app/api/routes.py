@@ -4230,18 +4230,21 @@ def _payment_target_error(student_id, family_id):
     return None
 
 
-def _notify_admins_of_claim(p):
-    """Tell the admins there is a reported payment to confirm (best-effort)."""
+def _email_admins(subject, body):
+    """Best-effort email to every active admin."""
     from app import email as email_service
     if not email_service.is_configured():
         return
     admin_emails = {u.email for u in User.query.filter_by(role='admin', is_active=True).all() if u.email and '@' in u.email}
-    if not admin_emails:
-        return
+    if admin_emails:
+        _send_email_async(admin_emails, subject, body)
+
+
+def _notify_admins_of_claim(p):
+    """Tell the admins there is a reported payment to confirm."""
     who = _pending_who(p)
     amount = float(p.amount)
-    _send_email_async(
-        admin_emails,
+    _email_admins(
         f'New payment to confirm - {who}',
         f'{p.parent.full_name} reported a {p.method} payment of ${amount:.2f} for {who} '
         f'({FUND_LABELS[p.fund]} balance).\n\n'
@@ -5043,6 +5046,9 @@ def square_webhook():
     invoice_id = invoice.get('id')
     status = invoice.get('status', '')
 
+    if invoice_id and event_type == 'invoice.scheduled_charge_failed':
+        return _record_failed_autopay(invoice)
+
     # Only auto-record a FULLY paid invoice. A PARTIALLY_PAID event must be
     # ignored — recording it here would book the whole invoice amount (not the
     # partial payment) AND set paid_at, which would then swallow the eventual
@@ -5053,8 +5059,9 @@ def square_webhook():
 
     rec = SquareInvoice.query.filter_by(invoice_id=invoice_id).first()
     if not rec:
-        logger.info("Square webhook for unknown invoice %s", invoice_id)
-        return jsonify({'status': 'unknown_invoice'}), 200
+        # Not one the app sent: an autopay series or an invoice made in the
+        # Square Dashboard. Queue it for the studio instead of dropping it.
+        return _queue_square_payment(invoice)
     if rec.paid_at:
         return jsonify({'status': 'already_recorded'}), 200
 
@@ -5094,6 +5101,111 @@ def square_webhook():
 
     _send_receipt(student_emails(student), student.full_name, amount, 'square', 'studio')
     return jsonify({'status': 'recorded'}), 200
+
+
+def _invoice_recipient_email(invoice):
+    """The invoice's customer email: from the event, else looked up in Square."""
+    recipient = invoice.get('primary_recipient') or {}
+    email = _clean_str(recipient.get('email_address'), 200).lower()
+    if not email and recipient.get('customer_id'):
+        email = (square_service.customer_email(recipient['customer_id']) or '').strip().lower()
+    return email
+
+
+def _invoice_recipient_name(invoice):
+    recipient = invoice.get('primary_recipient') or {}
+    parts = (_clean_str(recipient.get(key), 100) for key in ('given_name', 'family_name'))
+    return ' '.join(part for part in parts if part)
+
+
+def _invoice_paid_amount(invoice):
+    """Dollars collected on the invoice, or 0 when the event carries none."""
+    cents = 0
+    for part in invoice.get('payment_requests') or []:
+        money = part.get('total_completed_amount_money') or part.get('computed_amount_money') or {}
+        try:
+            cents += int(money.get('amount') or 0)
+        except (TypeError, ValueError):
+            continue
+    return round(cents / 100.0, 2)
+
+
+def _match_payer(email):
+    """(student_id, family_id) for a payer's email address. Either may be set,
+    never both; (None, None) when the address points at more than one household."""
+    if not email:
+        return None, None
+
+    def same(column):
+        return func.lower(column) == email
+
+    students = {s.id: s for s in Student.query.filter(
+        Student.is_active.is_(True),
+        or_(same(Student.parent_email), same(Student.parent_email_2), same(Student.email))).all()}
+    families = {f.id for f in Family.query.filter(
+        Family.is_active.is_(True), or_(same(Family.primary_email), same(Family.secondary_email))).all()}
+    for user in User.query.filter(User.role == 'parent', same(User.email)).all():
+        students.update({s.id: s for s in user.get_children() if s.is_active})
+
+    if len(students) == 1 and not families:
+        return next(iter(students)), None
+    households = families | {s.family_id for s in students.values() if s.family_id}
+    loners = [s for s in students.values() if not s.family_id]
+    if len(households) == 1 and not loners:
+        family_id = next(iter(households))
+        if Family.query.get(family_id).students.filter_by(is_active=True).count():
+            return None, family_id
+    return None, None
+
+
+def _queue_square_payment(invoice):
+    """Put a paid Square invoice the app did not create into Pending, once."""
+    invoice_id = _clean_str(invoice.get('id'), 100)
+    amount = _invoice_paid_amount(invoice)
+    if amount <= 0:
+        logger.warning("Square invoice %s is PAID but carries no amount", invoice_id)
+        return jsonify({'status': 'ignored'}), 200
+    email = _invoice_recipient_email(invoice)
+    # PendingPayment.parent_id is required, so a Square row carries an admin id.
+    admin = User.query.filter_by(role='admin').order_by(User.id).first()
+    if not admin:
+        return jsonify({'error': 'No admin account'}), 500
+    with _record_payment_lock:  # Square redelivers; check and insert as one step
+        if PendingPayment.query.filter_by(source='square', reference=invoice_id).first():
+            return jsonify({'status': 'already_recorded'}), 200
+        student_id, family_id = _match_payer(email)
+        payer = ' '.join(filter(None, [_invoice_recipient_name(invoice), f'<{email}>' if email else '']))
+        p = PendingPayment(
+            student_id=student_id, family_id=family_id, parent_id=admin.id, source='square',
+            amount=amount, method='square', fund='studio', reference=invoice_id,
+            note=f'Square invoice paid by {payer or "an unknown customer"}', status='pending',
+            sent_at=datetime.utcnow())
+        db.session.add(p)
+        AuditLog.record(None, 'payment.square_queued',
+                        f'${amount:.2f} from Square invoice {invoice_id} is waiting for approval')
+        db.session.commit()
+    _email_admins(
+        f'Square payment to confirm - {_pending_who(p)}',
+        f'Square collected ${amount:.2f} from {payer or "an unknown customer"} '
+        f'(invoice {invoice_id}).\n\nConfirm it in the Pending Payments page.')
+    return jsonify({'status': 'queued'}), 200
+
+
+def _record_failed_autopay(invoice):
+    """Tell the studio an automatic card or bank charge did not go through."""
+    invoice_id = _clean_str(invoice.get('id'), 100)
+    email = _invoice_recipient_email(invoice)
+    payer = ' '.join(filter(None, [_invoice_recipient_name(invoice), f'<{email}>' if email else '']))
+    detail = (f'Square autopay charge failed for {payer or "an unknown customer"} '
+              f'(invoice {invoice_id}, version {invoice.get("version", "?")})')
+    with _record_payment_lock:
+        if AuditLog.query.filter_by(action='payment.square_autopay_failed', detail=detail).first():
+            return jsonify({'status': 'already_recorded'}), 200
+        AuditLog.record(None, 'payment.square_autopay_failed', detail)
+        db.session.commit()
+    _email_admins('Autopay charge failed', f'{detail}\n\nNothing was posted. '
+                  'Check the invoice in Square and follow up with the family.')
+    return jsonify({'status': 'logged'}), 200
 
 
 # ── Performance Company endpoints ───────────────────────────────────

@@ -7,6 +7,7 @@
 - **See who started but never finished.** Pending has a "Started, not marked sent" view. Press "I got this money" when the money is there.
 - **Record money yourself.** "Record a payment I received" covers money that arrived without a report. It warns you before anything gets counted twice.
 - **Parents see rejections.** A rejected payment shows as not applied, with your reason.
+- **Autopay through Square.** Set up a recurring invoice in Square with automatic payments. Each payment waits in Pending for you to confirm. Failed charges email you.
 - **No more automatic copies.** "Send a copy to me" on Messages starts unticked and remembers your choice.
 
 ---

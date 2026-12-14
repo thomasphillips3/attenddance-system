@@ -247,5 +247,82 @@ record("reminders link into the pay flow", "next=" in link and "pay" in link, li
 r = mom.get("/auth/login?next=/parent?pay=1")
 record("a signed-in parent follows that link", r.location.endswith("/parent?pay=1"), r.location)
 
+# ── Square invoices the app did not send (autopay) ──
+import base64, hashlib, hmac, json  # noqa: E401,E402
+
+from app.crypto import encrypt  # noqa: E402
+from app.models import AuditLog  # noqa: E402
+
+with app.app_context():
+    Setting.set("payments_square_webhook_signature_key", encrypt("squarekey"))
+admin_mail = []
+routes._email_admins = lambda subject, body: admin_mail.append(subject)
+routes.square_service.customer_email = lambda customer_id: {"cust_1": "Harris@Example.test"}.get(customer_id)
+
+
+def hook(invoice_id, email=None, cents=4500, kind="invoice.payment_made", customer_id=None, status="PAID"):
+    recipient = {"given_name": "Pat", "family_name": "Payer"}
+    if email:
+        recipient["email_address"] = email
+    if customer_id:
+        recipient["customer_id"] = customer_id
+    body = json.dumps({"type": kind, "data": {"object": {"invoice": {
+        "id": invoice_id, "status": status, "version": 2, "primary_recipient": recipient,
+        "payment_requests": [{"total_completed_amount_money": {"amount": cents, "currency": "USD"}}],
+    }}}})
+    url = "http://localhost/api/webhooks/square"
+    sig = base64.b64encode(hmac.new(b"squarekey", (url + body).encode(), hashlib.sha256).digest()).decode()
+    return anon.post("/api/webhooks/square", data=body, content_type="application/json",
+                     headers={"x-square-hmacsha256-signature": sig})
+
+
+def rows(invoice_id):
+    with app.app_context():
+        return [(p.student_id, p.family_id, float(p.amount), p.status, p.source, p.id)
+                for p in PendingPayment.query.filter_by(reference=invoice_id).all()]
+
+
+before = balance(ids["ava"]) + balance(ids["ben"])
+r = hook("inv_family", email="harris@example.test")
+got = rows("inv_family")
+record("an autopay invoice waits for approval", r.get_json()["status"] == "queued" and len(got) == 1
+       and got[0][3:5] == ("pending", "square"),
+       f"{r.get_json()} {got}")
+record("it matches the household by email", got[0][:2] == (None, ids["fam"]) and got[0][2] == 45.0, str(got))
+record("nothing posts until she confirms", balance(ids["ava"]) + balance(ids["ben"]) == before)
+record("admins are told", len(admin_mail) == 1, str(admin_mail))
+r = hook("inv_family", email="harris@example.test")
+record("a redelivery adds nothing", r.get_json()["status"] == "already_recorded" and len(rows("inv_family")) == 1
+       and len(admin_mail) == 1, r.get_data(as_text=True))
+r = studio.post(f"/api/pending-payments/{got[0][5]}/confirm", json={})
+record("confirming splits it across the family", r.status_code == 200
+       and round(before - balance(ids["ava"]) - balance(ids["ben"]), 2) == 45.0, r.get_data(as_text=True))
+
+hook("inv_lookup", customer_id="cust_1")
+record("the email is looked up when the event omits it", rows("inv_lookup")[0][1] == ids["fam"], str(rows("inv_lookup")))
+
+hook("inv_stranger", email="nobody@example.test")
+got = rows("inv_stranger")
+record("an unknown payer still reaches the inbox", got and got[0][:2] == (None, None), str(got))
+r = studio.post(f"/api/pending-payments/{got[0][5]}/confirm", json={})
+record("it asks who it is for", r.status_code == 409 and r.get_json().get("needs_target"), r.get_data(as_text=True))
+before = balance(ids["zed"])
+r = studio.post(f"/api/pending-payments/{got[0][5]}/confirm", json={"student_id": ids["zed"]})
+record("and posts to the chosen dancer", r.status_code == 200 and balance(ids["zed"]) == before - 45.0,
+       r.get_data(as_text=True))
+
+r = hook("inv_partial", email="harris@example.test", status="PARTIALLY_PAID")
+record("a part-paid invoice is ignored", r.get_json()["status"] == "ignored" and not rows("inv_partial"))
+
+sent = len(admin_mail)
+r1 = hook("inv_declined", email="harris@example.test", kind="invoice.scheduled_charge_failed", status="UNPAID")
+r2 = hook("inv_declined", email="harris@example.test", kind="invoice.scheduled_charge_failed", status="UNPAID")
+with app.app_context():
+    logged = AuditLog.query.filter_by(action="payment.square_autopay_failed").count()
+record("a failed autopay is logged and mailed once",
+       r1.get_json()["status"] == "logged" and r2.get_json()["status"] == "already_recorded"
+       and logged == 1 and len(admin_mail) == sent + 1 and not rows("inv_declined"),
+       f"{r1.get_json()} {r2.get_json()} {logged}")
+
 print(f"\nSUMMARY: {sum(results)}/{len(results)} passed.")
 sys.exit(0 if all(results) else 1)

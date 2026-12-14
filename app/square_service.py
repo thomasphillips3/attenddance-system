@@ -8,9 +8,13 @@ on failure) rather than the old ``Client`` / ``result.is_success()`` style.
 Credentials come from Settings (DB, decrypted) first, falling back to env vars.
 """
 
+import logging
 import uuid
 
 from flask import current_app
+
+
+logger = logging.getLogger(__name__)
 
 
 def get_access_token():
@@ -107,6 +111,20 @@ def _find_or_create_customer(client, email, name):
         email_address=email,
     )
     return created.customer.id
+
+
+def customer_email(customer_id):
+    """The email on a Square customer, or None when it can't be read. Used by
+    the webhook, so it never raises."""
+    client = _client()
+    if not client:
+        return None
+    try:
+        resp = client.customers.get(customer_id=customer_id)
+        return getattr(resp.customer, 'email_address', None)
+    except Exception as e:  # noqa: BLE001 - the payment is queued either way
+        logger.warning(f"Could not read Square customer {customer_id}: {e}")
+        return None
 
 
 def send_invoice(student, amount_cents, line_items, due_date):

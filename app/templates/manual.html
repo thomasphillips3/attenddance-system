@@ -778,6 +778,22 @@ Search narrows the page; Print includes the full manual and can save a PDF.</p>
     card payment link does not itself reconcile a payment; verify and record it if needed. Company
     payments use the Foundation's link and are not included in Studio invoices.</p>
 
+    <h3 id="autopay" class="{{ h3 }}">Autopay for a family</h3>
+    <p class="{{ p }}">Zelle and Cash App tags can't charge a family on a schedule. Square can, with a
+    card or bank account the parent saves. You set this up in Square, not in this app.</p>
+    <ol class="{{ ol }}">
+      <li>In the Square Dashboard, open <strong>Invoices</strong> and create a <strong>recurring series</strong>.</li>
+      <li>Choose the parent as the customer. Use the same email this app has for them, so the payment finds their dancer.</li>
+      <li>Set the amount and how often it bills, then turn on <strong>Allow automatic payments with card or bank on file</strong>.</li>
+      <li>The parent pays the first invoice and ticks the box to save their card or bank. Later invoices charge on their own.</li>
+    </ol>
+    <p class="{{ p }}">A bank payment costs less in Square fees than a card. Each automatic payment waits in
+    <strong>Pending</strong> for you to confirm. If the email matches no dancer, the app asks who it is for.
+    If a charge fails, you get an email and nothing posts. Square does not retry a declined charge, so
+    follow up with the family. This works only after the webhook is set up under
+    <strong>Payment Methods</strong>. Keep any auto-billing rule on: the rule posts what the family owes,
+    and Square collects it.</p>
+
     <h3 id="pending-inbox" class="{{ h3 }}">The Pending inbox</h3>
     <p class="{{ p }}">A payment a parent marks as sent lands on the <strong>Pending</strong> page with a
     badge in the menu. You get an email too.</p>
