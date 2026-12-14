@@ -96,7 +96,7 @@
         </div>
         <div class="flex flex-wrap items-center justify-between gap-3">
             <label class="inline-flex items-center gap-2 text-sm text-ink-2">
-                <input type="checkbox" id="msg-copy-me" checked class="rounded border-line-2 text-primary-600 focus:ring-primary-200">
+                <input type="checkbox" id="msg-copy-me" {% if copy_me_default %}checked{% endif %} class="rounded border-line-2 text-primary-600 focus:ring-primary-200">
                 Send a copy to me{% if current_user.email %} ({{ current_user.email }}){% endif %}
             </label>
             <div class="flex items-center gap-2">
@@ -457,8 +457,12 @@ async function sendMessage(e) {
             // Keep the type the sender chose across reset(), so the next
             // compose never silently defaults to the whole studio.
             const keptType = document.getElementById('msg-type').value;
+            // Same for the copy box: reset() would put back the value the
+            // page loaded with, not the choice just made.
+            const keptCopy = document.getElementById('msg-copy-me').checked;
             document.getElementById('compose-form').reset();
             document.getElementById('msg-type').value = keptType;
+            document.getElementById('msg-copy-me').checked = keptCopy;
             selectedFiles = []; renderAttachList();
             classPicker.reset();
             updateRecipientFilter();

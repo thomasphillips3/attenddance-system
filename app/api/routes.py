@@ -30,6 +30,7 @@ from app.helpers import (
     calc_balance,
     calc_balance_bulk,
     class_to_dict,
+    copy_me_setting_key,
     _dedupe_emails,
     family_emails,
     family_reminder_groups,
@@ -3143,8 +3144,11 @@ def send_message():
 
     # "Send me a copy": the sender gets the same email every parent gets, so
     # they can see exactly what went out. Stored with the recipients like any
-    # other address, so history shows it too.
-    copied_to_me = bool(_truthy(data.get('copy_me')) and my_email)
+    # other address, so history shows it too. The box starts unticked and each
+    # staff login keeps its own last choice (see messages_page).
+    wants_copy = _truthy(data.get('copy_me'))
+    Setting.set(copy_me_setting_key(current_user.id), '1' if wants_copy else '0')
+    copied_to_me = bool(wants_copy and my_email)
     if copied_to_me:
         emails.add(my_email)
 
