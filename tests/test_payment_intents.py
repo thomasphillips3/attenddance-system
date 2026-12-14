@@ -487,6 +487,9 @@ with app.app_context():
 r = confirm(add_row(student_id=None, family_id=ids["fam"], amount=82))
 record("two like family payments in a day still flag a third",
        r.status_code == 409 and r.get_json().get("possible_duplicate"), r.get_data(as_text=True))
+warned = " ".join(r.get_json().get("already_recorded", []))
+record("the warning lists the rows it added up, not one claimed payment",
+       "Ava" in warned and "Ben" in warned and "$41.00" in warned and "separate ones" in warned, warned)
 
 page = anon.get("/auth/login?next=/parent?pay%3D1").get_data(as_text=True)
 record("the sign-in form keeps the pay link", 'action="/auth/login?next=' in page)

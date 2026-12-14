@@ -4474,10 +4474,13 @@ def _recent_same_payment(student_id, family_id, fund, amount, refs=(), started=N
     # One family payment is stored as a row per dancer; add those back together.
     # Its rows are written together, so it is a run of ids within its group. Two
     # like payments on one day share a group, hence runs and not the group total.
+    # Nothing proves a run was one transfer (two siblings can pay separately), so
+    # the warning lists its rows and leaves that call to the studio.
     splits = {}
     for t in recent:
         splits.setdefault((t.transaction_date, t.description, t.payment_method), []).append(t)
     matches = {}
+    combined = []
     for group in splits.values():
         group.sort(key=lambda t: t.id)
         for start in range(len(group) - 1):
@@ -4485,8 +4488,12 @@ def _recent_same_payment(student_id, family_id, fund, amount, refs=(), started=N
             for end in range(start + 1, len(group)):
                 total += float(group[end].amount)
                 if abs(total - amount) < 0.005:
-                    if not linked.intersection(t.id for t in group[start:end + 1]):
-                        matches[group[start].id] = (group[start], amount)
+                    run = group[start:end + 1]
+                    if not linked.intersection(t.id for t in run):
+                        rows = ' + '.join(f'{t.student.full_name} ${float(t.amount):.2f}' for t in run)
+                        combined.append(
+                            f'{len(run)} ledger rows on {run[0].transaction_date:%b %d} add up to '
+                            f'${amount:.2f} ({rows}) - one family payment, or separate ones?')
                     break
     for t in recent:
         if abs(float(t.amount) - amount) < 0.005:
@@ -4498,7 +4505,7 @@ def _recent_same_payment(student_id, family_id, fund, amount, refs=(), started=N
     found += [f'${value:.2f} {t.payment_method or "payment"} recorded '
               f'{t.transaction_date:%b %d} for {t.student.full_name}'
               for tid, (t, value) in matches.items() if tid not in linked]
-    return found
+    return found + combined
 
 
 @bp.route('/pending-payments', methods=['GET'])
