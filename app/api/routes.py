@@ -5174,8 +5174,11 @@ def _invoice_paid_amount(invoice):
 
 
 def _match_payer(email):
-    """(student_id, family_id) for a payer's email address. Either may be set,
-    never both; (None, None) when the address points at more than one household."""
+    """(student_id, family_id) for a payer's email address. Never both.
+
+    A family is returned only when the address speaks for every dancer in it: it
+    is the household's own, or each dancer matched. Anything less would split one
+    child's money across siblings. (None, None) means the studio picks."""
     if not email:
         return None, None
 
@@ -5187,17 +5190,25 @@ def _match_payer(email):
         or_(same(Student.parent_email), same(Student.parent_email_2), same(Student.email))).all()}
     families = {f.id for f in Family.query.filter(
         Family.is_active.is_(True), or_(same(Family.primary_email), same(Family.secondary_email))).all()}
+    accounts = []  # the dancers each parent login with this address may act for
     for user in User.query.filter(User.role == 'parent', same(User.email)).all():
-        students.update({s.id: s for s in user.get_children() if s.is_active})
+        children = {s.id: s for s in user.get_children() if s.is_active}
+        students.update(children)
+        accounts.append(set(children))
 
-    if len(students) == 1 and not families:
-        return next(iter(students)), None
     households = families | {s.family_id for s in students.values() if s.family_id}
     loners = [s for s in students.values() if not s.family_id]
     if len(households) == 1 and not loners:
         family_id = next(iter(households))
-        if Family.query.get(family_id).students.filter_by(is_active=True).count():
+        active = {s.id for s in Family.query.get(family_id).students.filter_by(is_active=True)}
+        # A login linked to only some of the dancers outranks the household field.
+        household_address = bool(families) and all(active <= linked for linked in accounts)
+        if active and (household_address or active <= set(students)):
             return None, family_id
+    if len(students) == 1:
+        student = next(iter(students.values()))
+        if households <= {student.family_id}:
+            return student.id, None
     return None, None
 
 

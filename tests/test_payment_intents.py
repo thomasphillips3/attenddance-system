@@ -301,6 +301,26 @@ record("confirming splits it across the family", r.status_code == 200
 hook("inv_lookup", customer_id="cust_1")
 record("the email is looked up when the event omits it", rows("inv_lookup")[0][1] == ids["fam"], str(rows("inv_lookup")))
 
+# ── One child's address must not spread money over siblings ──
+with app.app_context():
+    Student.query.get(ids["ben"]).parent_email = "benonly@example.test"
+    db.session.commit()
+hook("inv_one_child", email="benonly@example.test", cents=1100)
+record("an address on one dancer matches that dancer", rows("inv_one_child")[0][:2] == (ids["ben"], None),
+       str(rows("inv_one_child")))
+hook("inv_partial_login", email="dad@example.test", cents=1200)
+record("a login linked to one child matches that child", rows("inv_partial_login")[0][:2] == (ids["ava"], None),
+       str(rows("inv_partial_login")))
+hook("inv_full_login", email="mom@example.test", cents=1300)
+record("a login linked to every child matches the family", rows("inv_full_login")[0][:2] == (None, ids["fam"]),
+       str(rows("inv_full_login")))
+with app.app_context():
+    Family.query.get(ids["fam"]).secondary_email = "dad@example.test"
+    db.session.commit()
+hook("inv_partial_household", email="dad@example.test", cents=1400)
+record("a partial login outranks the household field", rows("inv_partial_household")[0][:2] == (ids["ava"], None),
+       str(rows("inv_partial_household")))
+
 hook("inv_stranger", email="nobody@example.test")
 got = rows("inv_stranger")
 record("an unknown payer still reaches the inbox", got and got[0][:2] == (None, None), str(got))

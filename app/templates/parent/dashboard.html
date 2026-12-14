@@ -541,7 +541,8 @@ function openPay(type, id, name, amount, fund) {
 async function startPayment(method, isNew) {
     // A double tap must not start the same payment twice.
     if (payBusy) return;
-    const amount = currentAmount();
+    // A second transfer repeats the resumed amount; the step 1 box may be empty or stale.
+    const amount = isNew ? parseFloat(payIntent.pending_payment.amount) : currentAmount();
     if (!amount) { payError('Enter an amount first.'); return; }
     const body = {amount, method, fund: payTarget.fund};
     body[payTarget.type === 'family' ? 'family_id' : 'student_id'] = payTarget.id;
