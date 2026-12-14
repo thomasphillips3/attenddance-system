@@ -7,15 +7,19 @@
     <div>
         <div class="text-[11px] font-bold uppercase tracking-[.09em] text-primary-600">Money</div>
         <h1 class="font-display text-3xl text-ink leading-tight mt-1">Pending Payments</h1>
-        <p class="mt-1 text-sm text-ink-2">Confirm payments parents sent via Zelle, Cash App, etc.</p>
+        <p class="mt-1 text-sm text-ink-2">Confirm payments parents sent via Zelle, Cash App, etc. Match your bank or Cash App alert by the code in the memo.</p>
     </div>
     <div class="flex flex-wrap gap-2">
-        <select id="status-filter" onchange="loadPending()" class="bg-surface border border-line-2 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400">
-            <option value="pending">Pending</option>
+        <input type="search" id="pay-search" oninput="searchPending()" placeholder="Code, name or reference" aria-label="Search payments" class="bg-surface border border-line-2 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400">
+        <select id="status-filter" onchange="loadPending()" aria-label="Status" class="bg-surface border border-line-2 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400">
+            <option value="pending">Waiting for you</option>
+            <option value="started">Started, not marked sent</option>
             <option value="confirmed">Confirmed</option>
             <option value="rejected">Rejected</option>
+            <option value="cancelled">Cancelled by parent</option>
             <option value="all">All</option>
         </select>
+        <button onclick="openRecord()" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-ok text-white text-sm font-bold hover:opacity-90 shadow-sm"><i class="fas fa-plus"></i>Record a payment I received</button>
         <button onclick="sendReminders()" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary-500 text-white text-sm font-bold hover:bg-primary-600 shadow-sm"><i class="fas fa-bell"></i>Send Reminders</button>
         <button onclick="applyLateFees()" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-line-2 text-ink-2 text-sm font-bold hover:bg-surface-2"><i class="fas fa-clock"></i>Apply Late Fees</button>
     </div>
@@ -34,7 +38,7 @@
                     <th class="{{ thl }}">Reported by</th>
                     <th class="{{ thr }}">Amount</th>
                     <th class="{{ thl }}">Method</th>
-                    <th class="{{ thl }}">Reference</th>
+                    <th class="{{ thl }}">Code / reference</th>
                     <th class="{{ thr }}">Action</th>
                 </tr>
             </thead>
@@ -127,6 +131,39 @@
     </div>
 </div>
 
+<!-- Record a received payment (also picks the family for an unmatched one) -->
+<div id="record-modal" class="fixed inset-0 z-50 hidden overflow-y-auto">
+    <div class="flex items-center justify-center min-h-screen px-4 py-8">
+        <div class="fixed inset-0 bg-ink/40" onclick="closeRecord()"></div>
+        <div class="relative bg-surface rounded-2xl shadow-pop max-w-md w-full p-6">
+            <div class="flex items-start justify-between mb-4">
+                <h3 class="font-display text-2xl text-ink" id="record-title">Record a payment</h3>
+                <button onclick="closeRecord()" aria-label="Close" class="text-ink-3 hover:text-ink"><i class="fas fa-xmark" aria-hidden="true"></i></button>
+            </div>
+            <div id="record-error" role="alert" class="hidden mb-3 p-3 rounded-xl text-sm font-medium bg-danger/10 text-danger"></div>
+            <div class="space-y-3">
+                <div><label class="{{ lbl }}" for="rec-target">Dancer or family *</label><select id="rec-target" onchange="clearMatches()" class="{{ fld }}"></select></div>
+                <div id="record-fields" class="space-y-3">
+                    <div class="grid grid-cols-2 gap-3">
+                        <div><label class="{{ lbl }}" for="rec-amount">Amount ($) *</label><input id="rec-amount" type="number" step="0.01" min="0.01" oninput="clearMatches()" class="{{ fld }}"></div>
+                        <div><label class="{{ lbl }}" for="rec-date">Date received</label><input id="rec-date" type="date" class="{{ fld }}"></div>
+                        <div><label class="{{ lbl }}" for="rec-fund">Balance</label><select id="rec-fund" onchange="clearMatches()" class="{{ fld }}">{% for fund in FUNDS %}<option value="{{ fund }}">{{ FUND_LABELS[fund] }}</option>{% endfor %}</select></div>
+                        <div><label class="{{ lbl }}" for="rec-method">Method</label><select id="rec-method" class="{{ fld }}">
+                            <option value="zelle">Zelle</option><option value="cashapp">Cash App</option><option value="paypal">PayPal</option><option value="square">Square</option><option value="cash">Cash</option><option value="venmo">Venmo</option><option value="other">Other</option>
+                        </select></div>
+                    </div>
+                    <div><label class="{{ lbl }}" for="rec-ref">Confirmation # / memo</label><input id="rec-ref" maxlength="100" class="{{ fld }}"></div>
+                </div>
+            </div>
+            <div id="record-matches" class="mt-4 space-y-2"></div>
+            <div class="mt-5 flex justify-end gap-2">
+                <button onclick="closeRecord()" class="px-4 py-2 rounded-xl bg-surface border border-line text-ink-2 text-sm font-bold hover:bg-surface-2">Cancel</button>
+                <button id="record-save" onclick="submitRecord(false)" class="px-4 py-2 rounded-xl bg-primary-500 text-white text-sm font-bold hover:bg-primary-600 shadow-sm">Record payment</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- Reject payment modal -->
 <div id="reject-modal" class="fixed inset-0 z-50 hidden overflow-y-auto">
     <div class="flex items-center justify-center min-h-screen px-4 py-8">
@@ -157,75 +194,234 @@ function showMsg(text, ok) {
     m.textContent = text;
     m.className = 'mb-4 p-3 rounded-xl text-sm font-medium ' + (ok ? 'bg-ok/10 text-ok' : 'bg-danger/10 text-danger');
     m.classList.remove('hidden');
-    setTimeout(() => m.classList.add('hidden'), 4000);
+    setTimeout(() => m.classList.add('hidden'), 6000);
 }
 
 function esc(s) {
     return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+const SOURCE_LABELS = {admin: 'Recorded by studio', square: 'Square autopay'};
+const OPEN = ['pending', 'started', 'cancelled'];
+const STATUS_BADGES = {
+    pending: ['Waiting', 'bg-warn/10 text-warn'],
+    started: ['Not marked sent', 'bg-danger/10 text-danger'],
+    cancelled: ['Cancelled', 'bg-surface-2 text-ink-2'],
+    confirmed: ['Confirmed', 'bg-ok/10 text-ok'],
+    rejected: ['Rejected', 'bg-surface-2 text-ink-2'],
+};
+let ROWS = {};
+let searchTimer = null;
+let loadRequest = 0;
+
+function searchPending() {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(loadPending, 250);
+}
+
 async function loadPending() {
+    const request = ++loadRequest;
     const status = document.getElementById('status-filter').value;
+    const q = document.getElementById('pay-search').value.trim();
     const tbody = document.getElementById('pending-table');
     try {
-        const res = await fetch('/api/pending-payments?status=' + status);
+        const res = await fetch('/api/pending-payments?' + new URLSearchParams({status, q}));
+        if (!res.ok) throw new Error('load failed');
         const data = await res.json();
+        if (request !== loadRequest) return;
         const rows = data.pending_payments || [];
+        ROWS = Object.fromEntries(rows.map(p => [p.id, p]));
         if (!rows.length) {
             tbody.innerHTML = '<tr><td colspan="8" class="px-4 py-6 text-center text-ink-3">Nothing here.</td></tr>';
             return;
         }
         tbody.innerHTML = rows.map(p => {
-            const when = new Date(p.created_at).toLocaleString();
-            const badge = p.status === 'pending'
-                ? `<span class="px-2 py-1 rounded-full text-xs font-bold bg-warn/10 text-warn">Pending</span>`
-                : p.status === 'confirmed'
-                ? `<span class="px-2 py-1 rounded-full text-xs font-bold bg-ok/10 text-ok">Confirmed</span>`
-                : `<span class="px-2 py-1 rounded-full text-xs font-bold bg-surface-2 text-ink-2">Rejected</span>`;
-            const action = p.status === 'pending'
-                ? `<button onclick="confirmPay(${p.id}, '${esc(p.fund)}')" class="px-3 py-1 bg-ok text-white rounded-lg text-xs font-bold hover:opacity-90 mr-1">Confirm</button>
-                   <button onclick="rejectPay(${p.id})" class="px-3 py-1 border border-line-2 text-ink-2 rounded-lg text-xs font-bold hover:bg-surface-2">Reject</button>`
+            const when = new Date(p.sent_at || p.created_at).toLocaleString();
+            const [label, css] = STATUS_BADGES[p.status] || [p.status, 'bg-surface-2 text-ink-2'];
+            const badge = `<span class="px-2 py-1 rounded-full text-xs font-bold ${css}">${esc(label)}</span>`;
+            const confirmBtn = `<button onclick="confirmPay(${p.id})" class="px-3 py-1 bg-ok text-white rounded-lg text-xs font-bold hover:opacity-90 mr-1">${p.status === 'pending' ? 'Confirm' : 'I got this money'}</button>`;
+            const rejectBtn = `<button onclick="rejectPay(${p.id})" class="px-3 py-1 border border-line-2 text-ink-2 rounded-lg text-xs font-bold hover:bg-surface-2">Reject</button>`;
+            const action = p.status === 'pending' ? confirmBtn + rejectBtn
+                : p.status === 'started' ? badge + '<div class="mt-1">' + confirmBtn + rejectBtn + '</div>'
+                : p.status === 'cancelled' ? badge + '<div class="mt-1">' + confirmBtn + '</div>'
                 : badge + (p.admin_note ? `<div class="text-xs text-ink-3 mt-1">${esc(p.admin_note)}</div>` : '');
+            const warning = (p.already_recorded || []).length
+                ? `<div class="text-xs text-danger mt-1"><i class="fas fa-triangle-exclamation mr-1"></i>Possibly already recorded: ${p.already_recorded.map(esc).join('; ')}</div>` : '';
             return `<tr class="border-b border-line last:border-0 hover:bg-surface-2">
-                <td class="px-4 py-3 text-sm text-ink-2 tabular-nums">${when}</td>
-                <td class="px-4 py-3 text-sm font-bold text-ink">${esc(p.who)}</td>
+                <td class="px-4 py-3 text-sm text-ink-2 tabular-nums">${esc(when)}</td>
+                <td class="px-4 py-3 text-sm font-bold text-ink">${esc(p.who)}${warning}</td>
                 <td class="px-4 py-3 text-sm"><span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold ${p.fund === 'company' ? 'bg-gold-300 text-gold-ink' : 'bg-surface-2 text-ink-2'}">${esc(FUND_LABELS[p.fund] || p.fund)}</span></td>
-                <td class="px-4 py-3 text-sm text-ink-2">${esc(p.parent_name || '')}</td>
-                <td class="px-4 py-3 text-sm text-right font-bold text-ink tabular-nums">$${p.amount}</td>
-                <td class="px-4 py-3 text-sm text-ink-2">${METHOD_LABELS[p.method] || p.method}</td>
-                <td class="px-4 py-3 text-sm text-ink-3">${esc(p.reference || '—')}${p.note ? '<div class="text-xs text-ink-3">' + esc(p.note) + '</div>' : ''}</td>
+                <td class="px-4 py-3 text-sm text-ink-2">${esc(p.parent_name || SOURCE_LABELS[p.source] || '')}</td>
+                <td class="px-4 py-3 text-sm text-right font-bold text-ink tabular-nums">$${esc(p.amount)}</td>
+                <td class="px-4 py-3 text-sm text-ink-2">${esc(METHOD_LABELS[p.method] || p.method)}</td>
+                <td class="px-4 py-3 text-sm text-ink-3">${p.ref_code ? `<div class="font-mono font-bold text-ink">${esc(p.ref_code)}</div>` : ''}${esc(p.reference || (p.ref_code ? '' : '-'))}${p.note ? '<div class="text-xs text-ink-3">' + esc(p.note) + '</div>' : ''}</td>
                 <td class="px-4 py-3 text-sm text-right">${action}</td>
             </tr>`;
         }).join('');
     } catch (err) {
-        tbody.innerHTML = '<tr><td colspan="8" class="px-4 py-6 text-center text-danger">Failed to load.</td></tr>';
+        if (request === loadRequest) tbody.innerHTML = '<tr><td colspan="8" class="px-4 py-6 text-center text-danger">Failed to load.</td></tr>';
     }
 }
 
-async function confirmPay(id, fund) {
+async function postJson(url, body) {
+    const res = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    let data = {};
+    try { data = await res.json(); } catch {}
+    return {res, data};
+}
+
+// Confirm one row, asking for whatever the server still needs to know.
+async function sendConfirm(id, body) {
+    let {res, data} = await postJson(`/api/pending-payments/${id}/confirm`, body);
+    if (res.status === 409 && data.needs_allocation) {
+        // The claimant isn't linked to every dancer in the family, so the
+        // server won't guess who it was for. Ask for each dancer's share.
+        alert(data.error + `\n\nEnter how much of the $${data.amount} goes to each dancer (0 to skip).`);
+        const allocations = [];
+        for (const s of data.students) {
+            const v = prompt(`${s.name}${s.linked_to_claimant ? ' (linked to this parent)' : ''}: amount`, '0');
+            if (v === null) return;
+            const amt = parseFloat(v);
+            if (amt > 0) allocations.push({student_id: s.id, amount: amt});
+        }
+        ({res, data} = await postJson(`/api/pending-payments/${id}/confirm`, {...body, allocations}));
+    }
+    showMsg(res.ok ? data.message : (data.error || 'Error'), res.ok);
+    loadPending(); loadAudit();
+}
+
+async function confirmPay(id) {
+    const p = ROWS[id];
+    if (!p) return;
     // Say which balance this reduces: Company money is owed to the Foundation
     // and confirming it must never touch the studio balance.
-    if (!confirm(`Confirm this payment? It will be recorded and the ${FUND_LABELS[fund] || fund} balance reduced.`)) return;
+    const fund = FUND_LABELS[p.fund] || p.fund;
+    const body = {};
+    if (p.status !== 'pending') {
+        // Nobody said this was sent, so take the amount from the bank alert.
+        const v = prompt(`How much arrived for ${p.who}? It will reduce the ${fund} balance.`, p.amount);
+        if (v === null) return;
+        body.amount = v;
+    } else if (!confirm(`Confirm this payment? It will be recorded and the ${fund} balance reduced.`)) {
+        return;
+    }
+    if ((p.already_recorded || []).length &&
+        !confirm(`This may already be recorded:\n\n${p.already_recorded.join('\n')}\n\nRecord it again?`)) return;
     try {
-        let res = await fetch(`/api/pending-payments/${id}/confirm`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
-        let d = await res.json();
-        if (res.status === 409 && d.needs_allocation) {
-            // The claimant isn't linked to every dancer in the family, so the
-            // server won't guess who it was for. Ask for each dancer's share.
-            alert(d.error + `\n\nEnter how much of the $${d.amount} goes to each dancer (0 to skip).`);
-            const allocations = [];
-            for (const s of d.students) {
-                const v = prompt(`${s.name}${s.linked_to_claimant ? ' (linked to this parent)' : ''}: amount`, '0');
-                if (v === null) return;
-                const amt = parseFloat(v);
-                if (amt > 0) allocations.push({student_id: s.id, amount: amt});
-            }
-            res = await fetch(`/api/pending-payments/${id}/confirm`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({allocations})});
-            d = await res.json();
-        }
-        showMsg(res.ok ? d.message : (d.error || 'Error'), res.ok);
-        loadPending(); loadAudit();
+        if (!p.student_id && !p.family_id) { openAssign(p, body); return; }
+        await sendConfirm(id, body);
     } catch { showMsg('Network error', false); }
+}
+
+// ── Record a received payment / pick who an unmatched one is for ──
+let assignTarget = null;  // {id, body} while picking a family for a Square row
+let recordBusy = false;
+
+async function loadTargets() {
+    const [families, balances] = await Promise.all([
+        fetch('/api/families').then(r => r.json()), fetch('/api/balances').then(r => r.json())]);
+    const option = (value, label) => `<option value="${value}">${esc(label)}</option>`;
+    document.getElementById('rec-target').innerHTML = '<option value="">Pick one…</option>'
+        + '<optgroup label="Dancers">' + (balances.balances || []).map(b => option('student:' + b.student_id, b.student_name)).join('') + '</optgroup>'
+        + '<optgroup label="Families (split across siblings)">' + (families.families || []).map(f => option('family:' + f.id, f.name)).join('') + '</optgroup>';
+}
+
+function recordError(text) {
+    const el = document.getElementById('record-error');
+    el.textContent = text || '';
+    el.classList.toggle('hidden', !text);
+}
+
+function clearMatches() {
+    document.getElementById('record-matches').innerHTML = '';
+    recordError('');
+}
+
+async function showRecordModal(title, saveLabel, withFields) {
+    document.getElementById('record-title').textContent = title;
+    document.getElementById('record-save').textContent = saveLabel;
+    document.getElementById('record-fields').classList.toggle('hidden', !withFields);
+    clearMatches();
+    try { await loadTargets(); } catch { showMsg('Could not load the dancer list', false); return; }
+    document.getElementById('record-modal').classList.remove('hidden');
+}
+
+function openRecord() {
+    assignTarget = null;
+    for (const id of ['rec-amount', 'rec-ref']) document.getElementById(id).value = '';
+    const d = new Date();
+    document.getElementById('rec-date').value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    showRecordModal('Record a payment', 'Record payment', true);
+}
+
+function openAssign(p, body) {
+    assignTarget = {id: p.id, body};
+    showRecordModal(`Who is this $${p.amount} for?`, 'Confirm payment', false);
+}
+
+function closeRecord() { document.getElementById('record-modal').classList.add('hidden'); }
+
+function pickedTarget() {
+    const [kind, id] = document.getElementById('rec-target').value.split(':');
+    return id ? {[kind + '_id']: Number(id)} : null;
+}
+
+async function submitRecord(force) {
+    if (recordBusy) return;
+    const target = pickedTarget();
+    if (!target) { recordError('Pick a dancer or family.'); return; }
+    if (assignTarget) {
+        closeRecord();
+        try { await sendConfirm(assignTarget.id, {...assignTarget.body, ...target}); }
+        catch { showMsg('Network error', false); }
+        return;
+    }
+    const body = {
+        ...target, force,
+        amount: document.getElementById('rec-amount').value,
+        fund: document.getElementById('rec-fund').value,
+        method: document.getElementById('rec-method').value,
+        reference: document.getElementById('rec-ref').value.trim(),
+        received_on: document.getElementById('rec-date').value,
+    };
+    recordBusy = true;
+    document.getElementById('record-save').disabled = true;
+    try {
+        const {res, data} = await postJson('/api/pending-payments/record', body);
+        if (res.status === 409 && data.possible_match) { showMatches(data, body); return; }
+        if (!res.ok) { recordError(data.error || 'Error'); return; }
+        closeRecord();
+        showMsg(data.message, true);
+        loadPending(); loadAudit();
+    } catch { recordError('Network error'); }
+    finally {
+        recordBusy = false;
+        document.getElementById('record-save').disabled = false;
+    }
+}
+
+function showMatches(data, body) {
+    recordError(data.error);
+    const open = (data.open || []).map(p => {
+        ROWS[p.id] = p;
+        return `<div class="flex items-center justify-between gap-2 rounded-xl border border-line p-3 text-sm">
+            <span>${esc(p.who)}: $${esc(p.amount)} ${esc(METHOD_LABELS[p.method] || p.method)}
+                <span class="block text-xs text-ink-3">${p.status === 'pending' ? 'reported as sent' : 'started, not marked sent'}${p.ref_code ? ' · code ' + esc(p.ref_code) : ''}</span></span>
+            <button onclick="useMatch(${p.id})" class="px-3 py-1 bg-ok text-white rounded-lg text-xs font-bold shrink-0">It's this one</button>
+        </div>`;
+    }).join('');
+    const already = (data.already_recorded || []).map(t => `<div class="text-sm text-danger">Already recorded: ${esc(t)}</div>`).join('');
+    document.getElementById('record-matches').innerHTML = open + already
+        + '<button onclick="submitRecord(true)" class="text-sm text-primary-600 hover:underline">None of these - record it anyway</button>';
+}
+
+// The money belongs to a payment already in the app: confirm that row, at the
+// amount and date from the bank, instead of adding a second one.
+async function useMatch(id) {
+    const body = {amount: document.getElementById('rec-amount').value,
+                  received_on: document.getElementById('rec-date').value};
+    closeRecord();
+    try { await sendConfirm(id, body); } catch { showMsg('Network error', false); }
 }
 
 let rejectTargetId = null;

@@ -246,6 +246,19 @@ def create_app(config_name=None):
     login_manager.login_message = 'Please log in to access this page.'
     login_manager.login_message_category = 'info'
 
+    @login_manager.unauthorized_handler
+    def _unauthorized():
+        """Signed-out API calls get JSON the page can read; a redirect to the
+        HTML sign-in page made every failed payment report look like a
+        network error. Pages still redirect, keeping `next`."""
+        from flask import flash, jsonify, redirect, request
+        from flask_login import login_url
+        if request.path.startswith('/api/'):
+            return jsonify({'error': "You've been signed out. Sign in again, then retry.",
+                            'signed_out': True}), 401
+        flash(login_manager.login_message, category=login_manager.login_message_category)
+        return redirect(login_url(login_manager.login_view, next_url=request.url))
+
     @login_manager.user_loader
     def load_user(user_id):
         from app.models import User

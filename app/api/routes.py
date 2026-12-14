@@ -303,6 +303,11 @@ _PARENT_WRITE_ALLOWED = {
     # Its own volume circuit breakers, not this allowlist, are what bound abuse.
     'api.submit_registration',
     'api.claim_payment',
+    # The pay flow: start a payment, say it was sent, or drop it. Each checks
+    # that the row belongs to the caller.
+    'api.create_payment_intent',
+    'api.mark_payment_sent',
+    'api.cancel_payment_intent',
     'api.signup_for_audition',
     'api.sign_waiver',
     'api.create_ticket_order',
@@ -4028,12 +4033,35 @@ def _options_for_fund(fund):
     return options
 
 
+def _has_destination(option):
+    """Whether there is somewhere to send money for this option. Zelle shows a
+    name even without a QR; the others need a handle or a link."""
+    key = {'cashapp': 'cashtag', 'paypal': 'url', 'square': 'link'}.get(option['type'])
+    return True if key is None else bool(option.get(key))
+
+
+def _parent_option(option):
+    """What a parent may know before starting a payment: which buttons to
+    show. No handle, QR code or link - those come back from
+    /payments/intent once there is a row to match the money to."""
+    return {
+        'type': option['type'],
+        'available': _has_destination(option),
+        'invoice_only': (option['type'] == 'square' and not option.get('link')
+                         and bool(option.get('configured'))),
+    }
+
+
 @bp.route('/payment-options', methods=['GET'])
 @login_required
 def get_payment_options():
-    """Enabled payment destinations per fund for the parent portal (no
-    sensitive data): {'payment_options': {'studio': [...], 'company': [...]}}."""
-    return jsonify({'payment_options': {fund: _options_for_fund(fund) for fund in FUNDS}})
+    """Enabled payment methods per fund:
+    {'payment_options': {'studio': [...], 'company': [...]}}. Staff see the
+    destinations; parents see only the method names (see _parent_option)."""
+    options = {fund: _options_for_fund(fund) for fund in FUNDS}
+    if current_user.is_parent:
+        options = {fund: [_parent_option(o) for o in rows] for fund, rows in options.items()}
+    return jsonify({'payment_options': options})
 
 
 @bp.route('/audit-log', methods=['GET'])
@@ -4065,19 +4093,26 @@ def _parent_student_ids(user) -> set:
     return {s.id for s in user.get_children()} if user.is_parent else set()
 
 
-def _pending_to_dict(p) -> dict:
+def _pending_who(p) -> str:
     if p.student:
-        who = p.student.full_name
-    elif p.family:
-        who = f'{p.family.name} (family)'
-    else:
-        who = 'Unknown'
+        return p.student.full_name
+    if p.family:
+        return f'{p.family.name} (family)'
+    return 'Not matched to a dancer yet'
+
+
+def _pending_to_dict(p) -> dict:
+    who = _pending_who(p)
+    source = p.source or 'parent'
     return {
         'id': p.id,
         'student_id': p.student_id,
         'family_id': p.family_id,
         'who': who,
-        'parent_name': p.parent.full_name if p.parent else None,
+        'parent_name': p.parent.full_name if p.parent and source == 'parent' else None,
+        'ref_code': p.ref_code,
+        'source': source,
+        'sent_at': _utc_iso(p.sent_at),
         'amount': f'{float(p.amount):.2f}',
         'method': p.method,
         'fund': p.fund,
@@ -4121,45 +4156,58 @@ def _send_receipt(parent_email, who, amount, method, fund='studio'):
     _send_email_async(recipients, f'Payment received - {STUDIO_NAME}', body)
 
 
-@bp.route('/payments/claim', methods=['POST'])
-@login_required
-def claim_payment():
-    """A parent reports a payment they've sent externally (awaits admin confirm)."""
-    data = request.get_json()
-    if not data:
-        return jsonify({'error': 'No data provided'}), 400
+# Statuses. 'started' = the parent opened a payment and has not said it went
+# out; money can still arrive for it, so the studio can confirm it (or one the
+# parent cancelled - the money is the evidence).
+OPEN_STATUSES = ('started', 'pending')
+CONFIRMABLE_STATUSES = ('started', 'pending', 'cancelled')
+# No 0/O, 1/I/L, 2/Z, 5/S, 8/B: parents retype this into a bank app.
+REF_CODE_ALPHABET = 'ACDEFGHJKMNPQRTUVWXY34679'
+_INTENT_REUSE_WINDOW = timedelta(days=7)
+_MAX_STARTED_PER_PARENT = 20
+_DUPLICATE_WINDOW = timedelta(days=7)
+# Serialises check-then-insert when the studio records money by hand (double
+# click, two tabs). Production runs one gunicorn worker with threads.
+_record_payment_lock = threading.Lock()
 
-    method = _clean_str(data.get('method')).lower()
-    if method not in VALID_PAYMENT_METHODS:
-        return jsonify({'error': f'Invalid payment method. One of: {", ".join(sorted(VALID_PAYMENT_METHODS))}'}), 400
 
-    # Same amount validation as admin charges — including the upper cap, so a
-    # parent can't report an absurd (e.g. $999,999,999) payment into the inbox.
-    amount, aerr = _valid_amount(data.get('amount'))
-    if aerr:
-        return aerr
+def _new_ref_code():
+    while True:
+        code = ''.join(secrets.choice(REF_CODE_ALPHABET) for _ in range(6))
+        if not PendingPayment.query.filter_by(ref_code=code).first():
+            return code
 
-    # Which balance the parent says they paid. The portal always sends it; the
-    # studio default covers older clients. Allowlisted so a bad value can't
-    # file money into a fund that does not exist.
+
+def _payment_target(data):
+    """(student_id, family_id, fund, None) for a payment payload, or
+    (None, None, None, error). Checks the dancer or family exists."""
+    def fail(message, status=400):
+        return None, None, None, (jsonify({'error': message}), status)
+
+    # Which balance is being paid. The portal always sends it; the studio
+    # default covers older clients. Allowlisted so a bad value can't file money
+    # into a fund that does not exist.
     fund = data.get('fund') or 'studio'
     if not is_fund(fund):
-        return jsonify({'error': 'fund must be studio or company'}), 400
-
+        return fail('fund must be studio or company')
     student_id = data.get('student_id')
     family_id = data.get('family_id')
     if not student_id and not family_id:
-        return jsonify({'error': 'student_id or family_id is required'}), 400
+        return fail('student_id or family_id is required')
     if student_id:
         student_id, serr = _valid_id(student_id)
         if serr:
-            return serr
+            return None, None, None, serr
     if family_id:
         family_id, ferr = _valid_id(family_id)
         if ferr:
-            return ferr
+            return None, None, None, ferr
+    return student_id or None, family_id or None, fund, None
 
-    # Authorization: parents may only claim for their own children/families
+
+def _payment_target_error(student_id, family_id):
+    """Why the current user may not report a payment for this target, or None.
+    Parents act only for their own children; teachers not at all."""
     if current_user.is_parent:
         my_students = _parent_student_ids(current_user)
         if student_id and student_id not in my_students:
@@ -4175,50 +4223,275 @@ def claim_payment():
         # Billing is admin-only: teachers can't record payment claims on a
         # family's behalf (least privilege).
         return jsonify({'error': 'Not authorized'}), 403
+    if student_id and Student.query.get(student_id) is None:
+        return jsonify({'error': 'Student not found'}), 404
+    if family_id and Family.query.get(family_id) is None:
+        return jsonify({'error': 'Family not found'}), 404
+    return None
+
+
+def _notify_admins_of_claim(p):
+    """Tell the admins there is a reported payment to confirm (best-effort)."""
+    from app import email as email_service
+    if not email_service.is_configured():
+        return
+    admin_emails = {u.email for u in User.query.filter_by(role='admin', is_active=True).all() if u.email and '@' in u.email}
+    if not admin_emails:
+        return
+    who = _pending_who(p)
+    amount = float(p.amount)
+    _send_email_async(
+        admin_emails,
+        f'New payment to confirm - {who}',
+        f'{p.parent.full_name} reported a {p.method} payment of ${amount:.2f} for {who} '
+        f'({FUND_LABELS[p.fund]} balance).\n\n'
+        f'Payment code: {p.ref_code or "(none)"}\n'
+        f'Reference: {p.reference or "(none)"}\n\nConfirm it in the Pending Payments page.',
+    )
+
+
+@bp.route('/payments/claim', methods=['POST'])
+@login_required
+def claim_payment():
+    """Report an already-sent payment in one step. The portal now uses
+    /payments/intent; this stays for pages that were open during a deploy."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return jsonify({'error': 'No data provided'}), 400
+
+    method = _clean_str(data.get('method')).lower()
+    if method not in VALID_PAYMENT_METHODS:
+        return jsonify({'error': f'Invalid payment method. One of: {", ".join(sorted(VALID_PAYMENT_METHODS))}'}), 400
+
+    # Same amount validation as admin charges, including the upper cap, so a
+    # parent can't report an absurd (e.g. $999,999,999) payment into the inbox.
+    amount, aerr = _valid_amount(data.get('amount'))
+    if aerr:
+        return aerr
+    student_id, family_id, fund, terr = _payment_target(data)
+    if terr:
+        return terr
+    denied = _payment_target_error(student_id, family_id)
+    if denied:
+        return denied
 
     p = PendingPayment(
-        student_id=student_id if student_id else None,
-        family_id=family_id if family_id else None,
+        student_id=student_id,
+        family_id=family_id,
         parent_id=current_user.id,
         amount=amount,
         method=method,
         fund=fund,
         reference=_clean_str(data.get('reference'), 100) or None,  # parent input - cap length
         note=_clean_str(data.get('note'), 1000) or None,
+        ref_code=_new_ref_code(),
+        sent_at=datetime.utcnow(),
     )
     db.session.add(p)
     db.session.commit()
-
-    # Notify admins by email (best-effort)
-    from app import email as email_service
-    if email_service.is_configured():
-        who = p.student.full_name if p.student else (p.family.name + ' (family)' if p.family else 'a family')
-        admin_emails = {u.email for u in User.query.filter_by(role='admin', is_active=True).all() if u.email and '@' in u.email}
-        if admin_emails:
-            _send_email_async(
-                admin_emails,
-                f'New payment to confirm - {who}',
-                f'{current_user.full_name} reported a {method} payment of ${amount:.2f} for {who} '
-                f'({FUND_LABELS[fund]} balance).\n\n'
-                f'Reference: {p.reference or "(none)"}\n\nConfirm it in the Pending Payments page.',
-            )
+    _notify_admins_of_claim(p)
 
     return jsonify({'message': 'Payment reported - the studio will confirm it shortly.',
                     'pending_payment': _pending_to_dict(p)}), 201
 
 
+def _intent_response(p, destination, status=200):
+    name = p.student.full_name if p.student else p.family.name
+    return jsonify({
+        'pending_payment': _pending_to_dict(p),
+        'memo': f'{p.ref_code} {name}',
+        'destination': destination,
+    }), status
+
+
+def _destination(fund, method):
+    """The configured destination for one method in one fund, or None."""
+    return next((o for o in _options_for_fund(fund)
+                 if o['type'] == method and _has_destination(o)), None)
+
+
+@bp.route('/payments/intent', methods=['POST'])
+@login_required
+def create_payment_intent():
+    """Start a payment: record it, then say where to send the money."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return jsonify({'error': 'No data provided'}), 400
+    amount, aerr = _valid_amount(data.get('amount'))
+    if aerr:
+        return aerr
+    student_id, family_id, fund, terr = _payment_target(data)
+    if terr:
+        return terr
+    denied = _payment_target_error(student_id, family_id)
+    if denied:
+        return denied
+    method = _clean_str(data.get('method')).lower()
+    destination = _destination(fund, method)
+    if not destination:
+        return jsonify({'error': "That payment method isn't set up. Pick another one."}), 400
+
+    # Tapping the same button again (or coming back later) reuses the row and
+    # its code instead of piling up duplicates in the studio's inbox.
+    existing = (PendingPayment.query
+                .filter(PendingPayment.parent_id == current_user.id,
+                        PendingPayment.status == 'started',
+                        PendingPayment.student_id == student_id,
+                        PendingPayment.family_id == family_id,
+                        PendingPayment.fund == fund,
+                        PendingPayment.method == method,
+                        PendingPayment.amount == amount,
+                        PendingPayment.created_at >= datetime.utcnow() - _INTENT_REUSE_WINDOW)
+                .order_by(desc(PendingPayment.created_at)).first())
+    if existing:
+        return _intent_response(existing, destination)
+
+    open_count = PendingPayment.query.filter_by(parent_id=current_user.id, status='started').count()
+    if open_count >= _MAX_STARTED_PER_PARENT:
+        return jsonify({'error': 'You have several unfinished payments. Finish or cancel '
+                                 'one in the Payments section first.'}), 429
+    p = PendingPayment(
+        student_id=student_id, family_id=family_id, parent_id=current_user.id,
+        amount=amount, method=method, fund=fund, status='started',
+        ref_code=_new_ref_code(),
+    )
+    db.session.add(p)
+    db.session.commit()
+    return _intent_response(p, destination, 201)
+
+
+def _own_payment(pid):
+    """The caller's own reported payment, or a 404."""
+    return PendingPayment.query.filter(
+        PendingPayment.id == pid, PendingPayment.parent_id == current_user.id,
+        or_(PendingPayment.source == 'parent', PendingPayment.source.is_(None))).first_or_404()
+
+
+@bp.route('/payments/intent/<int:pid>', methods=['GET'])
+@login_required
+def get_payment_intent(pid):
+    """Show the code and destination again for a payment not yet sent."""
+    p = _own_payment(pid)
+    if p.status != 'started':
+        return jsonify({'error': 'This payment is no longer open'}), 400
+    denied = _payment_target_error(p.student_id, p.family_id)
+    if denied:
+        return denied
+    destination = _destination(p.fund, p.method)
+    if not destination:
+        return jsonify({'error': 'That payment method is no longer set up. '
+                                 'Please contact the studio.'}), 400
+    return _intent_response(p, destination)
+
+
+@bp.route('/payments/intent/<int:pid>/sent', methods=['POST'])
+@login_required
+def mark_payment_sent(pid):
+    """The parent says the money went out: queue it for the studio to confirm."""
+    p = _own_payment(pid)
+    denied = _payment_target_error(p.student_id, p.family_id)
+    if denied:
+        return denied
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    values = {'status': 'pending', 'sent_at': datetime.utcnow()}
+    reference = _clean_str(data.get('reference'), 100)
+    if reference:
+        values['reference'] = reference
+    # Conditional on still being 'started' so a double tap queues (and emails
+    # the admins) once.
+    moved = db.session.query(PendingPayment).filter_by(id=pid, status='started').update(
+        values, synchronize_session=False)
+    db.session.commit()
+    if not moved and p.status not in ('pending', 'confirmed'):
+        return jsonify({'error': f'This payment was {p.status}. Start a new one.'}), 400
+    if moved:
+        _notify_admins_of_claim(p)
+    return jsonify({'message': 'Payment reported - the studio will confirm it shortly.',
+                    'pending_payment': _pending_to_dict(p)})
+
+
+@bp.route('/payments/intent/<int:pid>/cancel', methods=['POST'])
+@login_required
+def cancel_payment_intent(pid):
+    """The parent did not send it."""
+    p = _own_payment(pid)
+    moved = db.session.query(PendingPayment).filter_by(id=pid, status='started').update(
+        {'status': 'cancelled'}, synchronize_session=False)
+    db.session.commit()
+    if not moved and p.status != 'cancelled':
+        return jsonify({'error': f'This payment is already {p.status}'}), 400
+    return jsonify({'message': 'Cancelled', 'pending_payment': _pending_to_dict(p)})
+
+
+def _target_filter(student_id, family_id):
+    """(dancer ids, SQL filter) for every PendingPayment that could be for the
+    same money: a dancer's own rows and their household's family rows, or a
+    family's rows and each of its dancers'."""
+    if family_id:
+        ids = [s.id for s in Family.query.get(family_id).students.all()]
+    else:
+        ids = [student_id]
+        family_id = Student.query.get(student_id).family_id
+    clauses = [PendingPayment.student_id.in_(ids)]
+    if family_id:
+        clauses.append(PendingPayment.family_id == family_id)
+    return ids, or_(*clauses)
+
+
+def _recent_same_payment(student_id, family_id, fund, amount):
+    """Payments of this amount already on the books for this dancer or family
+    in the last week, as short descriptions. Used to warn before the same money
+    is credited twice."""
+    if not student_id and not family_id:
+        return []
+    ids, target = _target_filter(student_id, family_id)
+    since = datetime.utcnow() - _DUPLICATE_WINDOW
+    claims = PendingPayment.query.filter(
+        target, PendingPayment.status == 'confirmed', PendingPayment.fund == fund,
+        PendingPayment.amount == amount, PendingPayment.reviewed_at >= since).all()
+    found = [f'${float(c.amount):.2f} {c.method} confirmed {c.reviewed_at:%b %d} for {_pending_who(c)}'
+             for c in claims]
+    linked = {c.transaction_id for c in claims}
+    txns = Transaction.query.filter(
+        Transaction.student_id.in_(ids), Transaction.type == 'payment',
+        Transaction.fund == fund, Transaction.amount == amount,
+        Transaction.category != 'transfer',
+        Transaction.transaction_date >= since.date()).all()
+    found += [f'${float(t.amount):.2f} {t.payment_method or "payment"} recorded '
+              f'{t.transaction_date:%b %d} for {t.student.full_name}'
+              for t in txns if t.id not in linked]
+    return found
+
+
 @bp.route('/pending-payments', methods=['GET'])
 @login_required
 def list_pending_payments():
+    """The studio's inbox. `status` picks a tab; `q` searches every status by
+    payment code, reference or name, for matching a bank alert."""
     err = _admin_only()
     if err:
         return err
     status = request.args.get('status', 'pending').strip()
+    q = _clean_str(request.args.get('q'), 100)
     query = PendingPayment.query
-    if status and status != 'all':
-        query = query.filter_by(status=status)
+    if q:
+        query = (query.outerjoin(Student, PendingPayment.student_id == Student.id)
+                 .outerjoin(Family, PendingPayment.family_id == Family.id)
+                 .filter(or_(*[column.icontains(q, autoescape=True) for column in (
+                     PendingPayment.ref_code, PendingPayment.reference,
+                     Student.first_name + ' ' + Student.last_name, Family.name)])))
+    elif status and status != 'all':
+        query = query.filter(PendingPayment.status == status)
     rows = query.order_by(desc(PendingPayment.created_at)).limit(200).all()
-    return jsonify({'pending_payments': [_pending_to_dict(p) for p in rows]})
+    result = []
+    for p in rows:
+        row = _pending_to_dict(p)
+        row['already_recorded'] = (
+            _recent_same_payment(p.student_id, p.family_id, p.fund, p.amount)
+            if p.status in CONFIRMABLE_STATUSES else [])
+        result.append(row)
+    return jsonify({'pending_payments': result})
 
 
 @bp.route('/pending-payments/count', methods=['GET'])
@@ -4230,19 +4503,14 @@ def pending_payments_count():
     return jsonify({'count': PendingPayment.query.filter_by(status='pending').count()})
 
 
-@bp.route('/pending-payments/<int:pid>/confirm', methods=['POST'])
-@login_required
-def confirm_pending_payment(pid):
-    err = _admin_only()
-    if err:
-        return err
-    p = PendingPayment.query.get_or_404(pid)
-    if p.status != 'pending':
-        return jsonify({'error': f'Already {p.status}'}), 400
+def _post_pending(p, data, amount, received_on):
+    """Credit a reported payment to the ledger and mark the row confirmed.
 
-    data = request.get_json(silent=True) or {}
-    category = (data.get('category') or 'tuition').strip()
-    amount = float(p.amount)
+    Returns ((receipt_emails, who), None) or (None, error response). Does not
+    commit; on an error the caller must roll back."""
+    default_category = 'tuition' if p.fund == 'studio' else 'company_other'
+    category = _clean_str(data.get('category'), 50) or default_category
+    reported = float(p.amount)
 
     # Determine per-student allocation
     if p.student_id:
@@ -4256,21 +4524,21 @@ def confirm_pending_payment(pid):
             # The admin split it by hand (see below). Every share must go to a
             # dancer in this family and the shares must add up to the claim.
             if not isinstance(explicit, list) or not explicit:
-                return jsonify({'error': 'allocations must be a list of {student_id, amount}'}), 400
+                return None, (jsonify({'error': 'allocations must be a list of {student_id, amount}'}), 400)
             fam_ids = {s.id for s in p.family.students.all()}
             allocations = []
             for a in explicit:
                 if not isinstance(a, dict):
-                    return jsonify({'error': 'allocations must be a list of {student_id, amount}'}), 400
+                    return None, (jsonify({'error': 'allocations must be a list of {student_id, amount}'}), 400)
                 sid, serr = _valid_id(a.get('student_id'))
                 if serr or sid not in fam_ids:
-                    return jsonify({'error': 'Every share must go to a dancer in this family'}), 400
+                    return None, (jsonify({'error': 'Every share must go to a dancer in this family'}), 400)
                 amt, aerr = _valid_amount(a.get('amount'))
                 if aerr:
-                    return aerr
+                    return None, aerr
                 allocations.append((sid, amt))
             if abs(sum(a for _, a in allocations) - amount) > 0.005:
-                return jsonify({'error': f'The shares must add up to ${amount:.2f}'}), 400
+                return None, (jsonify({'error': f'The shares must add up to ${amount:.2f}'}), 400)
         else:
             # A parent can only see (and so only claim for) the dancers they
             # are linked to. If this family has other active dancers - a claim
@@ -4280,7 +4548,7 @@ def confirm_pending_payment(pid):
             if p.parent and p.parent.is_parent:
                 linked_ids = _parent_student_ids(p.parent)
                 if {s.id for s in students} - linked_ids:
-                    return jsonify({
+                    return None, (jsonify({
                         'error': ("This family payment came from a parent linked to only some of "
                                   "the family's dancers. Split it by hand so the right dancers are "
                                   "credited."),
@@ -4289,19 +4557,19 @@ def confirm_pending_payment(pid):
                         'students': [{'id': s.id, 'name': s.full_name,
                                       'linked_to_claimant': s.id in linked_ids}
                                      for s in students],
-                    }), 409
+                    }), 409)
             allocations = allocate_family_payment([s.id for s in students], amount, p.fund)
         if not allocations:
             # Nobody owed and no students — record against first student if any
             if students:
                 allocations = [(students[0].id, amount)]
             else:
-                return jsonify({'error': 'Family has no active students to credit'}), 400
+                return None, (jsonify({'error': 'Family has no active students to credit'}), 400)
         receipt_email = ([p.parent.email] if p.parent.email else []) if p.parent and p.parent.is_parent else family_emails(p.family)
         who = f'{p.family.name} (family)'
 
-    method_label = p.method
-    desc_ref = f' (ref: {p.reference})' if p.reference else ''
+    ref = p.reference or p.ref_code
+    desc_ref = f' (ref: {ref})' if ref else ''
     first_txn = None
     for sid, portion in allocations:
         t = Transaction(
@@ -4310,9 +4578,9 @@ def confirm_pending_payment(pid):
             amount=portion,
             category=category,
             fund=p.fund,  # the balance the parent said they paid; never the other one
-            payment_method=method_label,
-            description=f'Online payment via {method_label}{desc_ref}',
-            transaction_date=date.today(),
+            payment_method=p.method,
+            description=f'Online payment via {p.method}{desc_ref}',
+            transaction_date=received_on,
             created_by=current_user.id,
         )
         db.session.add(t)
@@ -4320,32 +4588,154 @@ def confirm_pending_payment(pid):
             db.session.flush()
             first_txn = t
 
-    # Atomically claim this pending payment. Two concurrent confirms (an admin
-    # double-click, or two open tabs) both pass the status check above before
-    # either commits; without this guard both create payment transactions and
-    # the family is credited twice. The conditional UPDATE re-checks status in
-    # the DB at write time, so only the first confirm wins — the second matches
-    # 0 rows and rolls back (its just-inserted transactions included) instead of
-    # double-crediting.
-    note = _clean_str(data['admin_note']) if data.get('admin_note') else p.admin_note
-    claimed = db.session.query(PendingPayment).filter_by(
-        id=pid, status='pending').update({
+    note = _clean_str(data.get('admin_note'), 1000) or p.admin_note
+    if abs(amount - reported) > 0.005:
+        note = f'Reported ${reported:.2f}, received ${amount:.2f}.' + (f' {note}' if note else '')
+    # Atomically claim the row. Two concurrent confirms (an admin double-click,
+    # or two open tabs) both pass the status check before either commits;
+    # without this guard both create payments and the family is credited twice.
+    # The conditional UPDATE re-checks status at write time, so only the first
+    # wins and the second rolls back its just-inserted transactions.
+    claimed = db.session.query(PendingPayment).filter(
+        PendingPayment.id == p.id,
+        PendingPayment.status.in_(CONFIRMABLE_STATUSES)).update({
             'status': 'confirmed',
+            'amount': amount,
             'reviewed_at': datetime.utcnow(),
             'reviewed_by': current_user.id,
             'transaction_id': first_txn.id if first_txn else None,
             'admin_note': note,
         }, synchronize_session=False)
     if not claimed:
-        db.session.rollback()
-        return jsonify({'error': 'Already processed'}), 400
+        return None, (jsonify({'error': 'Already processed'}), 400)
 
     AuditLog.record(current_user.id, 'payment.confirm',
-                    f'Confirmed ${amount:.2f} {method_label} ({p.fund}) for {who}')
+                    f'Confirmed ${amount:.2f} {p.method} ({p.fund}) for {who}')
+    return (receipt_email, who), None
+
+
+def _received_on(data):
+    """(date the money arrived, None) from an optional YYYY-MM-DD, or an error."""
+    value, err = _parse_txn_date(data.get('received_on'))
+    if err:
+        return None, err
+    if value > date.today():
+        return None, (jsonify({'error': "The date received can't be in the future"}), 400)
+    return value, None
+
+
+@bp.route('/pending-payments/<int:pid>/confirm', methods=['POST'])
+@login_required
+def confirm_pending_payment(pid):
+    err = _admin_only()
+    if err:
+        return err
+    p = PendingPayment.query.get_or_404(pid)
+    if p.status not in CONFIRMABLE_STATUSES:
+        return jsonify({'error': f'Already {p.status}'}), 400
+
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    amount = float(p.amount)
+    if data.get('amount') not in (None, ''):
+        amount, aerr = _valid_amount(data.get('amount'))
+        if aerr:
+            return aerr
+    received_on, derr = _received_on(data)
+    if derr:
+        return derr
+
+    # A Square payment from an address no family has yet: the studio says whose.
+    if not p.student_id and not p.family_id:
+        if not data.get('student_id') and not data.get('family_id'):
+            return jsonify({'error': 'Pick the dancer or family this payment is for.',
+                            'needs_target': True}), 409
+        student_id, family_id, _, terr = _payment_target(
+            {'student_id': data.get('student_id'), 'family_id': data.get('family_id')})
+        if terr:
+            return terr
+        denied = _payment_target_error(student_id, family_id)
+        if denied:
+            return denied
+        p.student_id = student_id
+        p.family_id = None if student_id else family_id
+        db.session.flush()
+        db.session.refresh(p)
+
+    result, failed = _post_pending(p, data, amount, received_on)
+    if failed:
+        db.session.rollback()
+        return failed
     db.session.commit()
 
+    receipt_email, who = result
     _send_receipt(receipt_email, who, amount, p.method, p.fund)
     return jsonify({'message': f'Payment of ${amount:.2f} confirmed', 'pending_payment': _pending_to_dict(p)})
+
+
+@bp.route('/pending-payments/record', methods=['POST'])
+@login_required
+def record_received_payment():
+    """Record money that arrived with nothing reported in the app. Checks first
+    for an open claim or an existing payment so the family isn't credited
+    twice."""
+    err = _admin_only()
+    if err:
+        return err
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return jsonify({'error': 'No data provided'}), 400
+    method = _clean_str(data.get('method')).lower()
+    if method not in VALID_PAYMENT_METHODS:
+        return jsonify({'error': f'Invalid payment method. One of: {", ".join(sorted(VALID_PAYMENT_METHODS))}'}), 400
+    amount, aerr = _valid_amount(data.get('amount'))
+    if aerr:
+        return aerr
+    student_id, family_id, fund, terr = _payment_target(data)
+    if terr:
+        return terr
+    denied = _payment_target_error(student_id, family_id)
+    if denied:
+        return denied
+    if student_id:
+        family_id = None
+    received_on, derr = _received_on(data)
+    if derr:
+        return derr
+
+    with _record_payment_lock:
+        if not _truthy(data.get('force')):
+            _, target = _target_filter(student_id, family_id)
+            open_rows = (PendingPayment.query
+                         .filter(target, PendingPayment.fund == fund,
+                                 PendingPayment.status.in_(OPEN_STATUSES))
+                         .order_by(desc(PendingPayment.created_at)).all())
+            already = _recent_same_payment(student_id, family_id, fund, amount)
+            if open_rows or already:
+                return jsonify({
+                    'error': 'This may already be in the app. Check before recording it again.',
+                    'possible_match': True,
+                    'open': [_pending_to_dict(p) for p in open_rows],
+                    'already_recorded': already,
+                }), 409
+
+        p = PendingPayment(
+            student_id=student_id, family_id=family_id, parent_id=current_user.id,
+            source='admin', amount=amount, method=method, fund=fund,
+            reference=_clean_str(data.get('reference'), 100) or None,
+        )
+        db.session.add(p)
+        db.session.flush()
+        result, failed = _post_pending(p, data, amount, received_on)
+        if failed:
+            db.session.rollback()
+            return failed
+        db.session.commit()
+
+    receipt_email, who = result
+    _send_receipt(receipt_email, who, amount, method, fund)
+    return jsonify({'message': f'Payment of ${amount:.2f} recorded for {who}',
+                    'pending_payment': _pending_to_dict(p)}), 201
 
 
 @bp.route('/pending-payments/<int:pid>/reject', methods=['POST'])
@@ -4355,16 +4745,22 @@ def reject_pending_payment(pid):
     if err:
         return err
     p = PendingPayment.query.get_or_404(pid)
-    if p.status != 'pending':
+    if p.status not in OPEN_STATUSES:
         return jsonify({'error': f'Already {p.status}'}), 400
     data = request.get_json(silent=True) or {}
-    p.status = 'rejected'
-    p.admin_note = _clean_str(data.get('admin_note')) or None
-    p.reviewed_at = datetime.utcnow()
-    p.reviewed_by = current_user.id
-    who = p.student.full_name if p.student else (p.family.name + ' (family)' if p.family else 'unknown')
+    # Conditional, so a reject racing a confirm can't relabel a credited payment.
+    moved = db.session.query(PendingPayment).filter(
+        PendingPayment.id == pid, PendingPayment.status.in_(OPEN_STATUSES)).update({
+            'status': 'rejected',
+            'admin_note': _clean_str(data.get('admin_note'), 1000) or None,
+            'reviewed_at': datetime.utcnow(),
+            'reviewed_by': current_user.id,
+        }, synchronize_session=False)
+    if not moved:
+        db.session.rollback()
+        return jsonify({'error': 'Already processed'}), 400
     AuditLog.record(current_user.id, 'payment.reject',
-                    f'Rejected ${float(p.amount):.2f} {p.method} for {who}')
+                    f'Rejected ${float(p.amount):.2f} {p.method} for {_pending_who(p)}')
     db.session.commit()
     return jsonify({'message': 'Payment claim rejected', 'pending_payment': _pending_to_dict(p)})
 
@@ -4437,7 +4833,7 @@ def _portal_link():
     which keeps it right if the login route ever moves."""
     base = current_app.config['PORTAL_URL'].rstrip('/')
     with current_app.test_request_context(base_url=base):
-        return url_for('auth.login', _external=True)
+        return url_for('auth.login', next='/parent?pay=1', _external=True)
 
 
 def _reminder_body(name, fund_balances, threshold=0.0):
@@ -4451,6 +4847,8 @@ def _reminder_body(name, fund_balances, threshold=0.0):
         f"This is a friendly reminder that {name} has an outstanding balance:\n\n"
         + "\n".join(f"  {line}" for line in lines) + "\n\n"
         f"You can pay any time through the parent portal:\n{_portal_link()}\n\n"
+        f"Tap Pay, pick how you're paying, and put the code it gives you in the "
+        f"memo so we can match the money to your account.\n\n"
         f"Thank you!\n\n"
         f"{STUDIO_NAME}"
     )
@@ -8294,8 +8692,12 @@ def my_data_export():
             'confirmed': v.used,
         } for v in SmsVerification.query.filter_by(user_id=current_user.id)
                     .order_by(SmsVerification.id).all()]
+        # Only rows the person reported: studio-recorded and Square rows carry
+        # an admin's id but belong to other families.
         export['pending_payments'] = [_pending_to_dict(p) for p in
-            PendingPayment.query.filter_by(parent_id=current_user.id).all()]
+            PendingPayment.query.filter(
+                PendingPayment.parent_id == current_user.id,
+                or_(PendingPayment.source == 'parent', PendingPayment.source.is_(None))).all()]
         export['donations'] = [_donation_to_dict(d) for d in
             Donation.query.filter_by(parent_id=current_user.id).all()]
         export['ticket_orders'] = [{

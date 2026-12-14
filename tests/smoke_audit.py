@@ -3710,7 +3710,7 @@ def run_cashtag_sanitize():
         Setting.set("payments_cashapp_tag", '$evil"><img src=x onerror=alert(1)>')
         db.session.commit()
     with app.test_client() as c:
-        login(c, "parent_a", "pw")
+        login(c, "admin", "admin123")
         opts = ((c.get("/api/payment-options").get_json() or {}).get("payment_options") or {}).get("studio", [])
         ca = next((o for o in opts if o.get("type") == "cashapp"), {})
         blob = str(ca.get("cashtag", "")) + str(ca.get("url", ""))
@@ -3720,7 +3720,7 @@ def run_cashtag_sanitize():
         Setting.set("payments_cashapp_tag", "$MyStudio_2026")
         db.session.commit()
     with app.test_client() as c:
-        login(c, "parent_a", "pw")
+        login(c, "admin", "admin123")
         opts = ((c.get("/api/payment-options").get_json() or {}).get("payment_options") or {}).get("studio", [])
         ca = next((o for o in opts if o.get("type") == "cashapp"), {})
         record(f"Valid cashtag preserved -> {ca.get('cashtag')}",

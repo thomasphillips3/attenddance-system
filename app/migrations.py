@@ -43,6 +43,9 @@ TRANSACTION_COLUMNS = [
 
 PENDING_PAYMENT_COLUMNS = [
     ('fund', "VARCHAR(10) DEFAULT 'studio'"),
+    ('ref_code', 'VARCHAR(12)'),
+    ('source', "VARCHAR(10) DEFAULT 'parent'"),
+    ('sent_at', 'DATETIME'),
 ]
 
 CLASS_COLUMNS = [

@@ -187,7 +187,8 @@ def test_portal_link():
     thread with no request (the monthly auto-run and the bulk send)."""
     fam, (a, b) = new_family("Link", ["Ann", "Bo"], email="link@x.com")
     post_txn(a, "charge", 25)
-    want = "https://attenddance.fly.dev/auth/login"
+    # ?next= opens the parent's pay flow after sign-in.
+    want = "https://attenddance.fly.dev/auth/login?next=/parent?pay%3D1"
     from app import _send_balance_reminders
     with Capture() as cap:
         api_routes._send_reminders_to(app, True, False)   # no request context here

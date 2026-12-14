@@ -27,7 +27,7 @@
                 <div class="text-sm text-gold-ink/80">{{ fam.members | join(', ') }} &middot; total due ${{ '%.2f' % fam.balance }}</div>
             </div>
         </div>
-        <button onclick="openPay('family', {{ fam.family_id }}, '{{ fam.name|e }} (whole family)', {{ '%.2f' % fam.balance }}, '{{ fam.fund }}')"
+        <button data-pay-due onclick="openPay('family', {{ fam.family_id }}, {{ (fam.name ~ ' (whole family)')|tojson|forceescape }}, {{ '%.2f' % fam.balance }}, '{{ fam.fund }}')"
                 class="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-[#3a2c08] bg-gradient-to-b from-gold-400 to-gold-500 text-sm font-bold hover:brightness-105 shadow-sm">
             <i class="fas fa-credit-card"></i>Pay ${{ '%.2f' % fam.balance }} ({{ FUND_LABELS[fam.fund] }}) for everyone
         </button>
@@ -68,17 +68,24 @@
             </div>
             {% if child.student.allergies %}<div class="mb-4 text-sm"><span class="text-ink-3">Allergies:</span> <span class="text-danger font-medium">{{ child.student.allergies }}</span></div>{% endif %}
 
-            {# One Pay button per fund the dancer owes in; each opens the modal
-               with that fund's destinations (studio accounts vs the Foundation). #}
-            {% for fund in FUNDS %}
+            {# One Pay button per fund, each opening the modal for that fund (studio
+               accounts vs the Foundation). Shown even with nothing due, so a
+               payment sent ahead still gets recorded. #}
+            {% for fund in FUNDS if fund == 'studio' or child.has_company %}
             {% set bal = child.funds[fund]['balance'] %}
             {% if bal > 0 %}
-            <button onclick="openPay('student', {{ child.student.id }}, '{{ child.student.full_name|e }}', {{ '%.2f' % bal }}, '{{ fund }}')"
+            <button data-pay-due onclick="openPay('student', {{ child.student.id }}, {{ child.student.full_name|tojson|forceescape }}, {{ '%.2f' % bal }}, '{{ fund }}')"
                     class="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-[#3a2c08] bg-gradient-to-b from-gold-400 to-gold-500 font-bold hover:brightness-105 shadow-sm mb-4">
                 <i class="fas fa-credit-card"></i>Pay ${{ '%.2f' % bal }} ({{ FUND_LABELS[fund] }})
             </button>
-            {% elif bal < 0 %}
-            <div class="mb-4 p-3 rounded-xl bg-info/10 text-info text-sm">You have a {{ FUND_LABELS[fund] }} credit of ${{ '%.2f' % (-bal) }} - it'll apply to your next {{ FUND_LABELS[fund] }} charge.</div>
+            {% else %}
+            {% if bal < 0 %}
+            <div class="mb-2 p-3 rounded-xl bg-info/10 text-info text-sm">You have a {{ FUND_LABELS[fund] }} credit of ${{ '%.2f' % (-bal) }} - it'll apply to your next {{ FUND_LABELS[fund] }} charge.</div>
+            {% endif %}
+            <button onclick="openPay('student', {{ child.student.id }}, {{ child.student.full_name|tojson|forceescape }}, 0, '{{ fund }}')"
+                    class="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-line-2 text-ink-2 text-sm font-bold hover:border-primary-300 mb-4">
+                <i class="fas fa-credit-card"></i>Make a payment ({{ FUND_LABELS[fund] }})
+            </button>
             {% endif %}
             {% endfor %}
 
@@ -259,7 +266,8 @@
     {% endif %}
 </div>
 
-<!-- Pay modal -->
+<!-- Pay modal. Step 1 records the payment; only then does step 2 show where to
+     send the money, so nothing arrives that the studio can't match. -->
 <div id="pay-modal" class="fixed inset-0 z-50 hidden overflow-y-auto">
     <div class="flex items-center justify-center min-h-screen px-4 py-8">
         <div class="fixed inset-0 bg-ink/40" onclick="closePay()"></div>
@@ -269,24 +277,41 @@
                 <button onclick="closePay()" aria-label="Close" class="text-ink-3 hover:text-ink"><i class="fas fa-xmark" aria-hidden="true"></i></button>
             </div>
 
-            <div class="mb-4">
-                <label for="pay-amount" class="block text-sm font-medium text-ink-2">Amount</label>
-                <div class="mt-1 flex">
-                    <span class="inline-flex items-center px-3 rounded-l-xl border border-r-0 border-line-2 bg-surface-2 text-ink-3">$</span>
-                    <input type="number" id="pay-amount" step="0.01" min="0.01" class="flex-1 block w-full bg-surface border border-line-2 rounded-r-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400">
+            <div id="pay-error" role="alert" class="hidden mb-4 p-3 rounded-xl text-sm font-medium bg-danger/10 text-danger"></div>
+
+            <div id="pay-choose">
+                <div class="mb-4">
+                    <label for="pay-amount" class="block text-sm font-medium text-ink-2">Amount</label>
+                    <div class="mt-1 flex">
+                        <span class="inline-flex items-center px-3 rounded-l-xl border border-r-0 border-line-2 bg-surface-2 text-ink-3">$</span>
+                        <input type="number" id="pay-amount" step="0.01" min="0.01" class="flex-1 block w-full bg-surface border border-line-2 rounded-r-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400">
+                    </div>
+                    <p class="mt-1 text-xs text-ink-3">You can pay the full balance or a partial amount.</p>
                 </div>
-                <p class="mt-1 text-xs text-ink-3">You can pay the full balance or a partial amount.</p>
+
+                <div id="pay-items" class="mb-4 rounded-xl border border-line bg-surface-2 p-3 text-sm text-ink-2" aria-live="polite"></div>
+
+                <div class="text-sm font-bold text-ink mb-2">How are you paying?</div>
+                <div id="pay-methods" class="space-y-2"></div>
+                <p class="mt-3 text-xs text-ink-3">Pick one to get your payment code and where to send the money.</p>
             </div>
 
-            <div id="pay-items" class="mb-4 rounded-xl border border-line bg-surface-2 p-3 text-sm text-ink-2" aria-live="polite"></div>
-
-            <div id="pay-methods" class="space-y-3"></div>
-
-            <div class="mt-5 border-t border-line pt-4">
-                <p class="text-xs text-ink-3 mb-2">After you send the money, let the studio know so they can match it to your account:</p>
-                <label class="block text-xs font-medium text-ink-2">Confirmation # / note (optional)</label>
-                <input type="text" id="pay-reference" placeholder="e.g. Zelle confirmation number" class="mt-1 mb-3 block w-full bg-surface border border-line-2 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400">
-                <div id="pay-claim-buttons" class="flex flex-wrap gap-2"></div>
+            <div id="pay-send" class="hidden">
+                <p class="text-sm text-ink-2 mb-3"><b>1.</b> Send <b id="pay-send-amount"></b> and put this code in the memo:</p>
+                <div class="flex items-center justify-between gap-3 rounded-xl border-2 border-dashed border-primary-300 bg-primary-50 px-4 py-3 mb-1">
+                    <span id="pay-code" class="font-mono text-3xl font-bold tracking-widest text-primary-800 select-all"></span>
+                    <button onclick="copyCode()" id="pay-copy" class="px-3 py-1.5 rounded-lg border border-primary-200 text-sm font-bold text-primary-700 hover:bg-primary-100">Copy</button>
+                </div>
+                <p class="text-xs text-ink-3 mb-3">Suggested memo: <span id="pay-memo"></span></p>
+                <div id="pay-destination" class="mb-4"></div>
+                <p class="text-sm text-ink-2 mb-2"><b>2.</b> Come back here and tell the studio, so they can apply it to your account:</p>
+                <label for="pay-reference" class="block text-xs font-medium text-ink-2">Confirmation # / note (optional)</label>
+                <input type="text" id="pay-reference" maxlength="100" placeholder="e.g. Zelle confirmation number" class="mt-1 mb-3 block w-full bg-surface border border-line-2 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-400">
+                <button id="pay-sent" onclick="markSent()" class="w-full px-4 py-2.5 rounded-xl bg-primary-500 text-white font-bold hover:bg-primary-600">I sent it</button>
+                <div class="mt-3 flex justify-between text-sm">
+                    <button onclick="closePay()" class="text-primary-600 hover:underline">I'll send it later</button>
+                    <button onclick="cancelPayment(payIntent.pending_payment.id)" class="text-ink-3 hover:underline">I'm not sending it</button>
+                </div>
             </div>
         </div>
     </div>
@@ -383,82 +408,58 @@ function currentAmount() {
     return isNaN(v) || v <= 0 ? 0 : Math.round(v * 100) / 100;
 }
 
+const PAY_BUTTONS = {
+    zelle: {label: 'Pay with Zelle', css: 'bg-primary-500 hover:bg-primary-600'},
+    cashapp: {label: 'Pay with Cash App', css: 'bg-ok hover:opacity-90'},
+    paypal: {label: 'Pay with PayPal', css: 'bg-info hover:opacity-90'},
+    square: {label: 'Pay by card', css: 'bg-info hover:opacity-90'},
+};
+// The row the server recorded for the payment on screen (step 2), or null.
+let payIntent = null;
+let payBusy = false;
+
 function renderMethods() {
-    const amt = currentAmount();
-    const methods = document.getElementById('pay-methods');
-    const claimButtons = document.getElementById('pay-claim-buttons');
-    let mHtml = '', cHtml = '';
-
-    (PAY_OPTIONS[payTarget.fund] || []).forEach(opt => {
-        if (opt.type === 'zelle') {
-            mHtml += `
-                <div class="border border-primary-200 rounded-xl p-3 bg-primary-50">
-                    <div class="font-bold text-primary-800 text-sm mb-1"><i class="fas fa-qrcode mr-1"></i>Zelle - ${esc(opt.name || (payTarget.fund === 'company' ? 'the Foundation' : 'the studio'))}</div>
-                    ${opt.qr ? `<img src="${opt.qr}" alt="Zelle QR" class="mx-auto my-2 max-w-[200px]">`
-                              : '<p class="text-xs text-ink-3 my-2">QR code not uploaded yet - search the name above in your bank\'s Zelle.</p>'}
-                    ${opt.memo ? `<p class="text-xs text-primary-700">${esc(opt.memo)}</p>` : ''}
-                </div>`;
-            cHtml += `<button onclick="submitClaim('zelle')" class="px-3 py-2 bg-primary-500 text-white rounded-xl text-sm font-bold hover:bg-primary-600">I sent it with Zelle</button>`;
-        }
-        if (opt.type === 'cashapp' && opt.cashtag) {
-            const url = `https://cash.app/$${opt.cashtag}${amt ? '/' + amt.toFixed(2) : ''}`;
-            mHtml += `
-                <div class="border border-ok/30 rounded-xl p-3 bg-ok/10">
-                    <div class="font-bold text-ok text-sm mb-2"><i class="fas fa-dollar-sign mr-1"></i>Cash App - $${esc(opt.cashtag)}</div>
-                    <a href="${url}" target="_blank" class="inline-flex items-center px-3 py-2 bg-ok text-white rounded-xl text-sm font-bold hover:opacity-90">
-                        Open Cash App${amt ? ' for $' + amt.toFixed(2) : ''}
-                    </a>
-                </div>`;
-            cHtml += `<button onclick="submitClaim('cashapp')" class="px-3 py-2 bg-ok text-white rounded-xl text-sm font-bold hover:opacity-90">I sent it with Cash App</button>`;
-        }
-        if (opt.type === 'paypal' && opt.checkout && opt.url) {
-            // A PayPal checkout link can't carry an amount, so the parent types
-            // it on PayPal's page (same as the Square link). The server only
-            // hands out paypal.com/ncp/payment/<id> links.
-            mHtml += `
-                <div class="border border-info/30 rounded-xl p-3 bg-info/10">
-                    <div class="font-bold text-info text-sm mb-2"><i class="fab fa-paypal mr-1"></i>PayPal</div>
-                    <a href="${esc(opt.url)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center px-3 py-2 bg-info text-white rounded-xl text-sm font-bold hover:opacity-90">
-                        Pay with PayPal${amt ? ' - $' + amt.toFixed(2) : ''}
-                    </a>
-                    <p class="text-xs text-info mt-2">Opens PayPal's checkout${amt ? `. Enter $${amt.toFixed(2)} there` : ''}, then tap "I sent it with PayPal" below.</p>
-                </div>`;
-            cHtml += `<button onclick="submitClaim('paypal')" class="px-3 py-2 bg-info text-white rounded-xl text-sm font-bold hover:opacity-90">I sent it with PayPal</button>`;
-        } else if (opt.type === 'paypal' && opt.username) {
-            const url = `https://paypal.me/${encodeURIComponent(opt.username)}${amt ? '/' + amt.toFixed(2) : ''}`;
-            mHtml += `
-                <div class="border border-info/30 rounded-xl p-3 bg-info/10">
-                    <div class="font-bold text-info text-sm mb-2"><i class="fab fa-paypal mr-1"></i>PayPal - ${esc(opt.username)}</div>
-                    <a href="${url}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center px-3 py-2 bg-info text-white rounded-xl text-sm font-bold hover:opacity-90">
-                        Open PayPal${amt ? ' for $' + amt.toFixed(2) : ''}
-                    </a>
-                </div>`;
-            cHtml += `<button onclick="submitClaim('paypal')" class="px-3 py-2 bg-info text-white rounded-xl text-sm font-bold hover:opacity-90">I sent it with PayPal</button>`;
-        }
-        if (opt.type === 'square' && (opt.link || opt.configured)) {
-            // The hosted checkout link can't carry an amount, so the parent types
-            // it on Square's page — say so rather than implying it's prefilled.
-            mHtml += `
-                <div class="border border-info/30 rounded-xl p-3 bg-info/10">
-                    <div class="font-bold text-info text-sm mb-2"><i class="fas fa-credit-card mr-1"></i>Card / Square</div>
-                    ${opt.link ? `
-                    <a href="${esc(opt.link)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center px-3 py-2 bg-info text-white rounded-xl text-sm font-bold hover:opacity-90">
-                        Pay by card${amt ? ' - $' + amt.toFixed(2) : ''}
-                    </a>
-                    <p class="text-xs text-info mt-2">Opens Square's secure checkout${amt ? `. Enter $${amt.toFixed(2)} there` : ''}, then tap "I paid by card" below.</p>`
-                    : '<p class="text-xs text-info">Ask the studio to email you a Square invoice - you can pay it online by card.</p>'}
-                </div>`;
-            if (opt.link) {
-                cHtml += `<button onclick="submitClaim('square')" class="px-3 py-2 bg-info text-white rounded-xl text-sm font-bold hover:opacity-90">I paid by card</button>`;
-            }
-        }
-    });
-
-    if (!mHtml) mHtml = payTarget.fund === 'company'
+    const options = PAY_OPTIONS[payTarget.fund] || [];
+    let html = options.filter(o => o.available && PAY_BUTTONS[o.type]).map(o =>
+        `<button onclick="startPayment('${o.type}')" class="w-full px-4 py-2.5 rounded-xl text-white font-bold ${PAY_BUTTONS[o.type].css}">${PAY_BUTTONS[o.type].label}</button>`).join('');
+    if (options.some(o => o.invoice_only)) {
+        html += '<p class="text-xs text-info">To pay by card, ask the studio to email you a Square invoice.</p>';
+    }
+    if (!html) html = payTarget.fund === 'company'
         ? '<p class="text-sm text-ink-3">No Foundation payment methods are set up yet. Please contact the studio.</p>'
         : '<p class="text-sm text-ink-3">No online payment methods are set up yet. Please contact the studio.</p>';
-    methods.innerHTML = mHtml;
-    claimButtons.innerHTML = cHtml;
+    document.getElementById('pay-methods').innerHTML = html;
+}
+
+// Where to send the money. Only ever built from an intent response.
+function destinationHtml(opt, amount) {
+    const button = (url, label, css) =>
+        `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center px-3 py-2 ${css} text-white rounded-xl text-sm font-bold">${esc(label)}</a>`;
+    const box = (css, body) => `<div class="border rounded-xl p-3 ${css}">${body}</div>`;
+    if (opt.type === 'zelle') {
+        return box('border-primary-200 bg-primary-50', `
+            <div class="font-bold text-primary-800 text-sm mb-1"><i class="fas fa-qrcode mr-1"></i>Zelle - ${esc(opt.name || (payTarget.fund === 'company' ? 'the Foundation' : 'the studio'))}</div>
+            ${opt.qr ? `<img src="${esc(opt.qr)}" alt="Zelle QR" class="mx-auto my-2 max-w-[200px]">`
+                     : '<p class="text-xs text-ink-3 my-2">QR code not uploaded yet - search the name above in your bank\'s Zelle.</p>'}
+            ${opt.memo ? `<p class="text-xs text-primary-700">${esc(opt.memo)}</p>` : ''}`);
+    }
+    if (opt.type === 'cashapp') {
+        return box('border-ok/30 bg-ok/10', `
+            <div class="font-bold text-ok text-sm mb-2"><i class="fas fa-dollar-sign mr-1"></i>Cash App - $${esc(opt.cashtag)}</div>
+            ${button(`https://cash.app/$${opt.cashtag}/${amount}`, 'Open Cash App for $' + amount, 'bg-ok')}`);
+    }
+    if (opt.type === 'paypal') {
+        // A checkout link can't carry an amount; a PayPal.me link can.
+        const url = opt.checkout ? opt.url : `https://paypal.me/${encodeURIComponent(opt.username)}/${amount}`;
+        return box('border-info/30 bg-info/10', `
+            <div class="font-bold text-info text-sm mb-2"><i class="fab fa-paypal mr-1"></i>PayPal</div>
+            ${button(url, 'Open PayPal', 'bg-info')}
+            ${opt.checkout ? `<p class="text-xs text-info mt-2">Enter $${amount} on PayPal's page.</p>` : ''}`);
+    }
+    return box('border-info/30 bg-info/10', `
+        <div class="font-bold text-info text-sm mb-2"><i class="fas fa-credit-card mr-1"></i>Card / Square</div>
+        ${button(opt.link, 'Open Square checkout', 'bg-info')}
+        <p class="text-xs text-info mt-2">Enter $${amount} on Square's page.</p>`);
 }
 
 let payItemsRequest = 0;
@@ -492,60 +493,166 @@ async function loadPayItems() {
     }
 }
 
+// Errors show inside the modal: a page-level toast sits behind the overlay.
+function payError(text) {
+    const el = document.getElementById('pay-error');
+    el.textContent = text || '';
+    el.classList.toggle('hidden', !text);
+    if (text) el.scrollIntoView({block: 'nearest'});
+}
+
+// GET when `body` is undefined, otherwise POST it. Throws a readable message.
+async function payApi(url, body) {
+    let res;
+    try {
+        res = await fetch(url, body === undefined ? undefined : {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+        });
+    } catch { throw new Error('Network error. Check your connection and try again.'); }
+    let data = {};
+    try { data = await res.json(); } catch {}
+    if (!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
+    return data;
+}
+
+function showPayStep(step) {
+    document.getElementById('pay-choose').classList.toggle('hidden', step !== 'choose');
+    document.getElementById('pay-send').classList.toggle('hidden', step !== 'send');
+    payError('');
+    document.getElementById('pay-modal').classList.remove('hidden');
+}
+
 function openPay(type, id, name, amount, fund) {
     payTarget = {type, id, name, amount, fund: fund || 'studio'};
+    payIntent = null;
     document.getElementById('pay-target').textContent = FUND_LABELS[payTarget.fund] + ' balance for ' + name;
-    document.getElementById('pay-amount').value = amount.toFixed(2);
-    document.getElementById('pay-reference').value = '';
+    document.getElementById('pay-amount').value = amount > 0 ? amount.toFixed(2) : '';
     renderMethods();
-    document.getElementById('pay-modal').classList.remove('hidden');
+    showPayStep('choose');
     loadPayItems();
+}
+
+async function startPayment(method) {
+    // A double tap must not start the same payment twice.
+    if (payBusy) return;
+    const amount = currentAmount();
+    if (!amount) { payError('Enter an amount first.'); return; }
+    const body = {amount, method, fund: payTarget.fund};
+    body[payTarget.type === 'family' ? 'family_id' : 'student_id'] = payTarget.id;
+    payBusy = true;
+    try {
+        showSend(await payApi('/api/payments/intent', body));
+        loadMyPayments();
+    } catch (err) { payError(err.message); }
+    finally { payBusy = false; }
+}
+
+function showSend(data) {
+    payIntent = data;
+    const p = data.pending_payment;
+    payTarget = {type: p.family_id && !p.student_id ? 'family' : 'student',
+                 id: p.student_id || p.family_id, name: p.who, amount: parseFloat(p.amount), fund: p.fund};
+    document.getElementById('pay-target').textContent = FUND_LABELS[p.fund] + ' balance for ' + p.who;
+    document.getElementById('pay-send-amount').textContent = '$' + p.amount;
+    document.getElementById('pay-code').textContent = p.ref_code;
+    document.getElementById('pay-copy').textContent = 'Copy';
+    document.getElementById('pay-memo').textContent = data.memo;
+    document.getElementById('pay-destination').innerHTML = destinationHtml(data.destination, p.amount);
+    document.getElementById('pay-reference').value = p.reference || '';
+    document.getElementById('pay-sent').textContent = `I sent $${p.amount} with ${METHOD_LABELS[p.method] || p.method}`;
+    showPayStep('send');
+}
+
+async function copyCode() {
+    try {
+        await navigator.clipboard.writeText(payIntent.pending_payment.ref_code);
+        document.getElementById('pay-copy').textContent = 'Copied';
+    } catch { payError('Could not copy. Press and hold the code to copy it.'); }
+}
+
+async function resumePayment(id) {
+    try { showSend(await payApi(`/api/payments/intent/${id}`)); }
+    catch (err) { toast(err.message, false); }
+}
+
+async function markSent(id) {
+    if (payBusy) return;
+    const fromModal = id === undefined;
+    const body = fromModal ? {reference: document.getElementById('pay-reference').value.trim()} : {};
+    if (fromModal) id = payIntent.pending_payment.id;
+    payBusy = true;
+    try {
+        const data = await payApi(`/api/payments/intent/${id}/sent`, body);
+        payIntent = null;
+        closePay();
+        toast(data.message, true);
+        loadMyPayments();
+    } catch (err) {
+        if (fromModal) payError(err.message); else toast(err.message, false);
+    }
+    finally { payBusy = false; }
+}
+
+async function cancelPayment(id) {
+    if (!confirm('Only cancel if you did not send the money. Cancel this payment?')) return;
+    try {
+        await payApi(`/api/payments/intent/${id}/cancel`, {});
+        payIntent = null;
+        closePay();
+        loadMyPayments();
+    } catch (err) {
+        if (payIntent) payError(err.message); else toast(err.message, false);
+    }
 }
 
 function closePay() {
     payItemsRequest++;
     document.getElementById('pay-modal').classList.add('hidden');
-}
-
-let claimInFlight = false;
-async function submitClaim(method) {
-    // A double-click (or tapping two method buttons quickly) would report the
-    // same payment twice, giving the admin duplicate pending payments to sort out.
-    if (claimInFlight) return;
-    const amount = currentAmount();
-    if (!amount) { toast('Enter a valid amount first', false); return; }
-    const body = {
-        amount,
-        method,
-        reference: document.getElementById('pay-reference').value.trim(),
-        fund: payTarget.fund,
-    };
-    if (payTarget.type === 'family') body.family_id = payTarget.id;
-    else body.student_id = payTarget.id;
-
-    claimInFlight = true;
-    try {
-        const res = await fetch('/api/payments/claim', {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
-        });
-        const d = await res.json();
-        if (res.ok) {
-            closePay();
-            toast(d.message || 'Payment reported — thank you!', true);
-            loadMyPayments();
-        } else {
-            toast(d.error || 'Something went wrong', false);
-        }
-    } catch (err) {
-        toast('Network error', false);
+    // Leaving step 2 without answering: the card below keeps asking.
+    if (payIntent) {
+        payIntent = null;
+        toast('If you sent the money, tap "I sent it" in the Payments section so the studio can apply it.', false);
+        loadMyPayments();
     }
-    finally { claimInFlight = false; }
 }
 
-// Re-render Cash App deep link when the amount changes
-document.addEventListener('input', e => {
-    if (e.target && e.target.id === 'pay-amount') renderMethods();
-});
+// Reported, unreported and rejected payments, so none of them goes quiet.
+function renderPending(rows) {
+    const el = document.getElementById('pending-claims');
+    const recent = (iso, days) => iso && Date.now() - new Date(iso).getTime() < days * 86400000;
+    const line = p => `$${esc(p.amount)} via ${esc(METHOD_LABELS[p.method] || p.method)} for ${esc(p.who)}${fundPill(p.fund)}`;
+    const card = (css, title, icon, body) => `<div class="${css} border rounded-2xl p-4 mb-3">
+        <h3 class="text-sm font-bold mb-2"><i class="fas ${icon} mr-1"></i>${title}</h3>${body}</div>`;
+    let html = '';
+    const started = rows.filter(p => p.status === 'started' && recent(p.created_at, 30));
+    if (started.length) {
+        html += card('bg-danger/10 border-danger/30', 'Did you send this?', 'fa-circle-question', started.map(p => `
+            <div class="py-2 border-b border-line last:border-0">
+                <div class="text-sm text-ink-2">${line(p)} <span class="text-xs text-ink-3">· code <b class="font-mono">${esc(p.ref_code)}</b></span></div>
+                <div class="flex flex-wrap gap-2 mt-2">
+                    <button onclick="markSent(${p.id})" class="px-3 py-1.5 rounded-lg bg-primary-500 text-white text-xs font-bold">Yes, I sent it</button>
+                    <button onclick="resumePayment(${p.id})" class="px-3 py-1.5 rounded-lg border border-line-2 text-ink-2 text-xs font-bold">Show me where to send it</button>
+                    <button onclick="cancelPayment(${p.id})" class="px-3 py-1.5 text-ink-3 text-xs hover:underline">No, cancel</button>
+                </div>
+            </div>`).join(''));
+    }
+    const waiting = rows.filter(p => p.status === 'pending');
+    if (waiting.length) {
+        html += card('bg-warn/10 border-warn/30', 'Awaiting confirmation', 'fa-clock', waiting.map(p => `
+            <div class="text-sm text-ink-2 flex justify-between gap-3 py-1">
+                <span>${line(p)}</span>
+                <span class="text-xs text-warn">${new Date(p.created_at).toLocaleDateString()}</span>
+            </div>`).join('') + '<p class="text-xs text-warn mt-2">The studio will confirm and apply these to your balance.</p>');
+    }
+    const rejected = rows.filter(p => p.status === 'rejected' && recent(p.reviewed_at, 30));
+    if (rejected.length) {
+        html += card('bg-surface-2 border-line', 'Not applied', 'fa-circle-exclamation', rejected.map(p => `
+            <div class="text-sm text-ink-2 py-1">${line(p)}
+                <div class="text-xs text-ink-3">${esc(p.admin_note || 'The studio could not match this payment. Please contact them.')}</div>
+            </div>`).join(''));
+    }
+    el.innerHTML = html;
+}
 
 async function loadPayOptions() {
     try {
@@ -578,20 +685,7 @@ async function loadMyPayments() {
                 </div>` : '';
         }
 
-        const pending = (data.pending || []).filter(p => p.status === 'pending');
-        if (pending.length) {
-            pendEl.innerHTML = `
-                <div class="bg-warn/10 border border-warn/30 rounded-2xl p-4">
-                    <h3 class="text-sm font-bold text-warn mb-2"><i class="fas fa-clock mr-1"></i>Awaiting confirmation</h3>
-                    ${pending.map(p => `<div class="text-sm text-ink-2 flex justify-between py-1">
-                        <span>$${p.amount} via ${METHOD_LABELS[p.method] || p.method} for ${esc(p.who)}${fundPill(p.fund)}</span>
-                        <span class="text-xs text-warn">${new Date(p.created_at).toLocaleDateString()}</span>
-                    </div>`).join('')}
-                    <p class="text-xs text-warn mt-2">The studio will confirm and apply these to your balance.</p>
-                </div>`;
-        } else {
-            pendEl.innerHTML = '';
-        }
+        renderPending(data.pending || []);
 
         const hist = data.history || [];
         if (!hist.length) {
@@ -837,6 +931,10 @@ async function loadRecital() {
 (async function init() {
     await loadPayOptions();
     loadMyPayments();
+    // A balance reminder links here with ?pay=1: open the first thing owed.
+    if (new URLSearchParams(location.search).has('pay')) {
+        document.querySelector('[data-pay-due]')?.click();
+    }
     loadCompany();
     loadFormsBadges();
     loadDonate();

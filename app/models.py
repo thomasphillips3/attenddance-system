@@ -670,8 +670,13 @@ class Setting(db.Model):
 
 
 class PendingPayment(db.Model):
-    """A payment a parent claims to have sent externally (Zelle/Cash App/etc),
-    awaiting admin confirmation before it becomes a real Transaction."""
+    """Money sent outside the app (Zelle/Cash App/etc) that waits for admin
+    confirmation before it becomes a real Transaction.
+
+    The parent portal creates the row ('started') BEFORE it shows where to send
+    the money, so a payment can't arrive with nothing to match it to. 'I sent
+    it' moves it to 'pending'. The studio can also create rows for money that
+    turned up with no report (source 'admin')."""
     __tablename__ = 'pending_payments'
 
     id = db.Column(db.Integer, primary_key=True)
@@ -686,7 +691,13 @@ class PendingPayment(db.Model):
     reference = db.Column(db.String(120))  # confirmation # / memo the parent entered
     note = db.Column(db.Text)  # optional parent note
 
-    status = db.Column(db.String(20), default='pending', nullable=False)  # pending, confirmed, rejected
+    # started, pending, confirmed, rejected, cancelled
+    status = db.Column(db.String(20), default='pending', nullable=False)
+    ref_code = db.Column(db.String(12))  # the code the parent puts in the Zelle/Cash App memo
+    # Who created the row: parent, admin, or square. parent_id is NOT NULL in
+    # existing databases, so non-parent rows carry an admin's id there.
+    source = db.Column(db.String(10), nullable=False, default='parent')
+    sent_at = db.Column(db.DateTime)  # when the parent said the money went out
     admin_note = db.Column(db.Text)  # reason on reject / note on confirm
     transaction_id = db.Column(db.Integer, db.ForeignKey('transactions.id'))  # link once confirmed
 
