@@ -4472,14 +4472,22 @@ def _recent_same_payment(student_id, family_id, fund, amount, refs=(), started=N
     recent = payments.filter(or_(Transaction.transaction_date >= since.date(),
                                  Transaction.created_at >= since)).all()
     # One family payment is stored as a row per dancer; add those back together.
+    # Its rows are written together, so it is a run of ids within its group. Two
+    # like payments on one day share a group, hence runs and not the group total.
     splits = {}
     for t in recent:
         splits.setdefault((t.transaction_date, t.description, t.payment_method), []).append(t)
     matches = {}
     for group in splits.values():
-        if len(group) > 1 and abs(sum(float(t.amount) for t in group) - amount) < 0.005:
-            if not linked.intersection(t.id for t in group):
-                matches[group[0].id] = (group[0], amount)
+        group.sort(key=lambda t: t.id)
+        for start in range(len(group) - 1):
+            total = float(group[start].amount)
+            for end in range(start + 1, len(group)):
+                total += float(group[end].amount)
+                if abs(total - amount) < 0.005:
+                    if not linked.intersection(t.id for t in group[start:end + 1]):
+                        matches[group[start].id] = (group[start], amount)
+                    break
     for t in recent:
         if abs(float(t.amount) - amount) < 0.005:
             matches[t.id] = (t, float(t.amount))
