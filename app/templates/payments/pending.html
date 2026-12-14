@@ -148,7 +148,7 @@
                         <div><label class="{{ lbl }}" for="rec-amount">Amount ($) *</label><input id="rec-amount" type="number" step="0.01" min="0.01" oninput="clearMatches()" class="{{ fld }}"></div>
                         <div><label class="{{ lbl }}" for="rec-date">Date received</label><input id="rec-date" type="date" class="{{ fld }}"></div>
                         <div><label class="{{ lbl }}" for="rec-fund">Balance</label><select id="rec-fund" onchange="clearMatches()" class="{{ fld }}">{% for fund in FUNDS %}<option value="{{ fund }}">{{ FUND_LABELS[fund] }}</option>{% endfor %}</select></div>
-                        <div><label class="{{ lbl }}" for="rec-method">Method</label><select id="rec-method" class="{{ fld }}">
+                        <div><label class="{{ lbl }}" for="rec-method">Method</label><select id="rec-method" onchange="methodPicked = true" class="{{ fld }}">
                             <option value="zelle">Zelle</option><option value="cashapp">Cash App</option><option value="paypal">PayPal</option><option value="square">Square</option><option value="cash">Cash</option><option value="venmo">Venmo</option><option value="other">Other</option>
                         </select></div>
                     </div>
@@ -350,7 +350,10 @@ async function showRecordModal(title, saveLabel, withFields) {
     document.getElementById('record-modal').classList.remove('hidden');
 }
 
+let methodPicked = false;  // the default must not overwrite a parent's method
+
 function openRecord() {
+    methodPicked = false;
     assignTarget = null;
     for (const id of ['rec-amount', 'rec-ref']) document.getElementById(id).value = '';
     const d = new Date();
@@ -360,7 +363,7 @@ function openRecord() {
 
 function openAssign(p, body) {
     assignTarget = {id: p.id, body};
-    showRecordModal(`Who is this $${p.amount} for?`, 'Confirm payment', false);
+    showRecordModal(`Who is this $${body.amount || p.amount} for?`, 'Confirm payment', false);
 }
 
 function closeRecord() { document.getElementById('record-modal').classList.add('hidden'); }
@@ -423,7 +426,9 @@ function showMatches(data, body) {
 // amount and date from the bank, instead of adding a second one.
 async function useMatch(id) {
     const body = {amount: document.getElementById('rec-amount').value,
-                  received_on: document.getElementById('rec-date').value};
+                  received_on: document.getElementById('rec-date').value,
+                  reference: document.getElementById('rec-ref').value.trim()};
+    if (methodPicked) body.method = document.getElementById('rec-method').value;
     closeRecord();
     try { await sendConfirm(id, body); } catch { showMsg('Network error', false); }
 }

@@ -423,6 +423,7 @@ const PAY_BUTTONS = {
 // The row the server recorded for the payment on screen (step 2), or null.
 let payIntent = null;
 let payBusy = false;
+let payRequest = 0;  // a late reply must not reopen or relabel the modal
 
 function renderMethods() {
     const options = PAY_OPTIONS[payTarget.fund] || [];
@@ -531,6 +532,8 @@ function showPayStep(step) {
 function openPay(type, id, name, amount, fund) {
     payTarget = {type, id, name, amount, fund: fund || 'studio'};
     payIntent = null;
+    payRequest++;
+    payBusy = false;
     document.getElementById('pay-target').textContent = FUND_LABELS[payTarget.fund] + ' balance for ' + name;
     document.getElementById('pay-amount').value = amount > 0 ? amount.toFixed(2) : '';
     renderMethods();
@@ -548,11 +551,13 @@ async function startPayment(method, isNew) {
     body[payTarget.type === 'family' ? 'family_id' : 'student_id'] = payTarget.id;
     if (isNew) body.new = true;
     payBusy = true;
+    const request = ++payRequest;
     try {
-        showSend(await payApi('/api/payments/intent', body));
+        const data = await payApi('/api/payments/intent', body);
+        if (request === payRequest) showSend(data);
         loadMyPayments();
-    } catch (err) { payError(err.message); }
-    finally { payBusy = false; }
+    } catch (err) { if (request === payRequest) payError(err.message); }
+    finally { if (request === payRequest) payBusy = false; }
 }
 
 function showSend(data) {
@@ -580,8 +585,11 @@ async function copyCode() {
 }
 
 async function resumePayment(id) {
-    try { showSend(await payApi(`/api/payments/intent/${id}`)); }
-    catch (err) { toast(err.message, false); }
+    const request = ++payRequest;
+    try {
+        const data = await payApi(`/api/payments/intent/${id}`);
+        if (request === payRequest) showSend(data);
+    } catch (err) { toast(err.message, false); }
 }
 
 async function markSent(id) {
@@ -616,6 +624,8 @@ async function cancelPayment(id) {
 
 function closePay() {
     payItemsRequest++;
+    payRequest++;
+    payBusy = false;
     document.getElementById('pay-modal').classList.add('hidden');
     // Leaving step 2 without answering: the card below keeps asking.
     if (payIntent) {
@@ -677,6 +687,8 @@ async function loadMyPayments() {
     if (!histEl) return;
     try {
         const res = await fetch('/api/my-payments');
+        // Signed out: keep what is on screen rather than showing "no payments".
+        if (!res.ok) throw new Error('payments unavailable');
         const data = await res.json();
 
         const plansEl = document.getElementById('payment-plans');

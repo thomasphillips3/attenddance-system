@@ -7,7 +7,7 @@ import secrets
 import tempfile
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from flask import current_app, jsonify, request, send_file, url_for
 from flask_login import current_user, login_required
@@ -4166,6 +4166,8 @@ REF_CODE_ALPHABET = 'ACDEFGHJKMNPQRTUVWXY34679'
 _INTENT_REUSE_WINDOW = timedelta(days=7)
 _MAX_STARTED_PER_PARENT = 20
 _DUPLICATE_WINDOW = timedelta(days=21)
+# How long "Did you send this?" stays on the portal (renderPending in parent/dashboard.html).
+_STARTED_SHOWN = timedelta(days=30)
 # Serialises check-then-insert when the studio records money by hand (double
 # click, two tabs). Production runs one gunicorn worker with threads.
 _record_payment_lock = threading.Lock()
@@ -4351,10 +4353,12 @@ def create_payment_intent():
     if existing:
         return _intent_response(existing, destination, resumed=True)
 
-    open_count = PendingPayment.query.filter_by(parent_id=current_user.id, status='started').count()
+    open_count = PendingPayment.query.filter(
+        PendingPayment.parent_id == current_user.id, PendingPayment.status == 'started',
+        PendingPayment.created_at >= datetime.utcnow() - _STARTED_SHOWN).count()
     if open_count >= _MAX_STARTED_PER_PARENT:
-        return jsonify({'error': 'You have several unfinished payments. Finish or cancel '
-                                 'one in the Payments section first.'}), 429
+        return jsonify({'error': 'You have several unfinished payments. Finish or cancel one '
+                                 'under "Did you send this?" at the top of this page.'}), 429
     p = PendingPayment(
         student_id=student_id, family_id=family_id, parent_id=current_user.id,
         amount=amount, method=method, fund=fund, status='started',
@@ -4444,19 +4448,23 @@ def _target_filter(student_id, family_id):
     return ids, or_(*clauses)
 
 
-def _recent_same_payment(student_id, family_id, fund, amount, refs=()):
+def _recent_same_payment(student_id, family_id, fund, amount, refs=(), started=None):
     """Payments that look like this money already on the books, as short
-    descriptions: the same amount in the last three weeks, or any payment
-    quoting the same code or reference. Used before crediting it again."""
+    descriptions: the same amount in the last three weeks (or since `started`,
+    when the row is older), or any payment quoting the same code or reference.
+    Used before crediting it again."""
     if not student_id and not family_id:
         return []
     amount = float(amount)  # a stored row hands over a Decimal
     ids, target = _target_filter(student_id, family_id)
     since = datetime.utcnow() - _DUPLICATE_WINDOW
+    if started:  # it may have been entered by hand any time since the row began
+        since = min(since, started - timedelta(days=3))
     claims = PendingPayment.query.filter(
         target, PendingPayment.status == 'confirmed', PendingPayment.fund == fund,
         PendingPayment.amount == amount, PendingPayment.reviewed_at >= since).all()
     found = [f'${float(c.amount):.2f} {c.method} confirmed {c.reviewed_at:%b %d} for {_pending_who(c)}'
+             + ('' if c.transaction_id else ' (its ledger entry was later deleted - check the ledger)')
              for c in claims]
     linked = {c.transaction_id for c in claims}
 
@@ -4513,7 +4521,7 @@ def list_pending_payments():
     for p in rows:
         row = _pending_to_dict(p)
         row['already_recorded'] = (
-            _recent_same_payment(p.student_id, p.family_id, p.fund, p.amount)
+            _recent_same_payment(p.student_id, p.family_id, p.fund, p.amount, started=p.created_at)
             if p.status in CONFIRMABLE_STATUSES else [])
         result.append(row)
     return jsonify({'pending_payments': result})
@@ -4700,9 +4708,25 @@ def _confirm_checked(p, data, amount, received_on):
         db.session.flush()
         db.session.refresh(p)
 
+    # The studio read these off the bank alert. A Square row's reference is its
+    # invoice id, which stops a redelivery queueing it twice, so it stays.
+    if p.source != 'square':
+        method = _clean_str(data.get('method')).lower()
+        if method and method not in VALID_PAYMENT_METHODS:
+            db.session.rollback()
+            return jsonify({'error': 'Invalid payment method'}), 400
+        p.method = method or p.method
+        p.reference = _clean_str(data.get('reference'), 100) or p.reference
+    elif not data.get('received_on') and p.sent_at:
+        # Date it when Square collected it, not when it was approved.
+        received_on = p.sent_at.replace(tzinfo=timezone.utc).astimezone().date()
+
     if not _truthy(data.get('force')):
+        # A typed note like "tuition" matches half the ledger; a real
+        # confirmation number has a digit in it.
+        typed = p.reference if p.reference and any(c.isdigit() for c in p.reference) else None
         already = _recent_same_payment(p.student_id, p.family_id, p.fund, amount,
-                                       (p.ref_code, p.reference))
+                                       (p.ref_code, typed), started=p.created_at)
         if already:
             db.session.rollback()
             return jsonify({'error': 'This may already be recorded.', 'possible_duplicate': True,

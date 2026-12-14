@@ -385,5 +385,80 @@ record("a repeat says it resumed the same code",
 record("a second transfer gets its own code",
        not fresh["resumed"] and fresh["pending_payment"]["ref_code"] != first["pending_payment"]["ref_code"], str(fresh))
 
+# ── Wider review ──
+from datetime import date, datetime, timedelta  # noqa: E402
+
+from app.models import PendingPayment as Row  # noqa: E402
+
+
+def add_row(**fields):
+    fields = {"student_id": ids["zed"], "parent_id": 1, "method": "zelle", "fund": "studio",
+              "status": "pending", **fields}
+    with app.app_context():
+        row = Row(**fields)
+        db.session.add(row)
+        db.session.commit()
+        return row.id
+
+
+def confirm(pid, **body):
+    return studio.post(f"/api/pending-payments/{pid}/confirm", json=body)
+
+
+def ledger(amount):
+    with app.app_context():
+        return Transaction.query.filter_by(student_id=ids["zed"], type="payment", amount=amount).all()
+
+
+long_ago = datetime.utcnow() - timedelta(days=40)
+with app.app_context():
+    db.session.add(Transaction(student_id=ids["zed"], type="payment", amount=73, category="tuition",
+                               fund="studio", payment_method="cash", created_by=1,
+                               transaction_date=date.today() - timedelta(days=30),
+                               created_at=datetime.utcnow() - timedelta(days=30)))
+    db.session.commit()
+r = confirm(add_row(amount=73, created_at=long_ago, ref_code="OLDROW"))
+record("an old row still sees money entered since it began", r.status_code == 409, r.get_data(as_text=True))
+
+r = confirm(add_row(amount=74, reference="tuition"))
+record("a wordy reference doesn't flag every tuition payment", r.status_code == 200, r.get_data(as_text=True))
+
+gone = add_row(amount=75)
+confirm(gone)
+with app.app_context():
+    txn = Row.query.get(gone).transaction_id
+studio.delete(f"/api/transactions/{txn}")
+r = confirm(add_row(amount=75))
+record("a deleted entry is called out as deleted",
+       r.status_code == 409 and "later deleted" in r.get_json()["already_recorded"][0], r.get_data(as_text=True))
+
+r = confirm(add_row(amount=76, method="cashapp", ref_code="ITSTHS"), method="zelle", reference="ZL-5566")
+paid = ledger(76)
+record("the bank's method and number are kept",
+       r.status_code == 200 and paid[0].payment_method == "zelle" and "ZL-5566" in paid[0].description,
+       r.get_data(as_text=True))
+
+sq = add_row(amount=77, source="square", method="square", reference="inv_dated",
+             sent_at=datetime.utcnow() - timedelta(days=15))
+r = confirm(sq, method="cash", reference="nope")
+paid = ledger(77)
+record("a Square payment is dated when collected and keeps its invoice id",
+       r.status_code == 200 and (date.today() - paid[0].transaction_date).days in (14, 15, 16)
+       and paid[0].payment_method == "square" and "inv_dated" in paid[0].description,
+       f"{r.get_data(as_text=True)} {[t.transaction_date for t in paid]}")
+
+with app.app_context():
+    mom_id = User.query.filter_by(username="mom").first().id
+    Row.query.filter_by(parent_id=mom_id, status="started").delete()
+    db.session.commit()
+for n in range(20):
+    add_row(student_id=ids["ava"], parent_id=mom_id, amount=500 + n, status="started",
+            ref_code=f"STALE{n}", created_at=long_ago)
+r = intent(mom, amount=19)
+record("unfinished payments she can no longer see don't block her", r.status_code == 201, r.get_data(as_text=True))
+
+page = anon.get("/auth/login?next=/parent?pay%3D1").get_data(as_text=True)
+record("the sign-in form keeps the pay link", 'action="/auth/login?next=' in page)
+
 print(f"\nSUMMARY: {sum(results)}/{len(results)} passed.")
 sys.exit(0 if all(results) else 1)
