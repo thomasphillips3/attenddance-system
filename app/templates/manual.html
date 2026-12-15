@@ -767,11 +767,24 @@ Search narrows the page; Print includes the full manual and can save a PDF.</p>
     the same settings page: its own Zelle name and QR code, Cash App tag, PayPal link, and card payment link.
     The portal uses the chosen fund's destinations. Save with <strong>Save Settings</strong>.</p>
 
-    <h3 class="{{ h3 }}">Square invoices and connection settings</h3>
-    <p class="{{ p }}">For emailed invoices, expand Square's <strong>Advanced</strong> settings,
-    enter its access token, location ID, environment, and webhook signature key, then
-    <strong>Test Connection</strong>. Sandbox is for testing. The token stays masked after saving;
-    <strong>Clear token</strong> removes it. Ask Thomas to help connect email or SMS delivery when needed.</p>
+    <h3 id="square-connect" class="{{ h3 }}">Square invoices and connection settings</h3>
+    <p class="{{ p }}">You need this once, for emailed invoices and autopay. Sign in to Square with the
+    <strong>studio's</strong> account, not the Foundation's. Type the token and key straight into the app.
+    Never send them by text or email.</p>
+    <ol class="{{ ol }}">
+      <li>In the Square Developer Dashboard, open your app (create one if there is none) and switch to
+      <strong>Production</strong>. Copy the access token and the studio's location ID.</li>
+      <li>Under <strong>Payment Methods</strong>, expand Square's <strong>Advanced</strong> settings. Enter the
+      token and location ID, set the environment to Production, and save. Then press
+      <strong>Test Connection</strong>.</li>
+      <li>Back in Square, under <strong>Webhooks</strong>, add a Production subscription. Use the webhook URL
+      shown in those Advanced settings. Tick <code>invoice.payment_made</code> and
+      <code>invoice.scheduled_charge_failed</code>.</li>
+      <li>Copy that subscription's signature key, paste it into the app, and save.</li>
+    </ol>
+    <p class="{{ p }}">Sandbox is for testing. The token stays masked after saving;
+    <strong>Clear token</strong> removes it. Test Connection checks the token and location, not the webhook.
+    Ask Thomas to help connect email or SMS delivery when needed.</p>
     <p class="{{ p }}">Open a dancer's ledger and use <strong>Send Invoice</strong> when Square is connected.
     This bills the outstanding <strong>Studio</strong> balance with a due date 14 days out.
     A paid invoice posts automatically when its verified Square notification arrives. A standalone
@@ -780,20 +793,26 @@ Search narrows the page; Print includes the full manual and can save a PDF.</p>
 
     <h3 id="autopay" class="{{ h3 }}">Autopay for a family</h3>
     <p class="{{ p }}">Zelle and Cash App tags can't charge a family on a schedule. Square can, with a
-    card or bank account the parent saves. You set this up in Square, not in this app.</p>
+    card or bank account the parent saves. You set this up in Square, not in this app. It needs the
+    <a href="#square-connect" class="text-primary-600 hover:underline">Square connection</a> first.</p>
     <ol class="{{ ol }}">
+      <li>Get the parent's written OK to save their card or bank. Square requires it.</li>
       <li>In the Square Dashboard, open <strong>Invoices</strong> and create a <strong>recurring series</strong>.</li>
       <li>Choose the parent as the customer. Use the same email this app has for them, so the payment finds their dancer.</li>
-      <li>Set the amount and how often it bills, then turn on <strong>Allow automatic payments with card or bank on file</strong>.</li>
-      <li>The parent pays the first invoice and ticks the box to save their card or bank. Later invoices charge on their own.</li>
+      <li>Set the amount and how often it bills. Make the due date a few days <strong>after</strong> the send
+      date, or the parent can't change or remove a saved card or bank.</li>
+      <li>Turn on <strong>Allow automatic payments with card or bank on file</strong>, then send or schedule it.</li>
+      <li>The parent pays the first invoice and ticks the box to save their card or bank. Without that tick,
+      nothing charges on its own.</li>
     </ol>
     <p class="{{ p }}">A bank payment costs less in Square fees than a card. Each automatic payment waits in
     <strong>Pending</strong> for you to confirm. If the email matches no dancer, the app asks who it is for.
-    If the dancer is in the Company, it also asks whether the money is for the Studio or the Company balance.
-    If a charge fails, you get an email and nothing posts. Square does not retry a declined charge, so
-    follow up with the family. This works only after the webhook is set up under
-    <strong>Payment Methods</strong>. Keep any auto-billing rule on: the rule posts what the family owes,
-    and Square collects it.</p>
+    If the dancer is in the Company, it also asks whether the money is for the Studio or the Company balance.</p>
+    <p class="{{ p }}">If a charge fails, you get an email and nothing posts. Square does not retry a declined
+    charge, so follow up with the family. For a new card or bank, the parent uses
+    <strong>Update payment method</strong> in the invoice email.</p>
+    <p class="{{ p }}">Keep any auto-billing rule on: the rule posts what the family owes, and Square collects
+    it. Don't also press <strong>Send Invoice</strong> for an autopay family, or they are billed twice.</p>
 
     <h3 id="pending-inbox" class="{{ h3 }}">The Pending inbox</h3>
     <p class="{{ p }}">A payment a parent marks as sent lands on the <strong>Pending</strong> page with a
